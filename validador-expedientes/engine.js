@@ -750,7 +750,7 @@
 
   E.extractCotizador = function (doc) {
     const f = {}, x = {}; const S = n => doc.wb.Sheets[doc.wb.SheetNames.find(s => norm(s) === norm(n))];
-    const inp = S("Inputs"), c18 = S("Cotizador 18m") || (() => { const n = doc.wb.SheetNames.find(s => /^Cotizador\s*\d+\s*m$/i.test(s.trim()) && !/^Cotizador\s*12\s*m$/i.test(s.trim())); return n ? doc.wb.Sheets[n] : null; })(), pdf = S("PDF Oferta"), o12 = S("Oferta 12m");
+    const inp = S("Inputs"), c18 = S("Cotizador 18m") || (() => { const tieneVP = sh => { for (let r = 2; r <= 30; r++) { const c = sh["C" + r]; if (c && typeof c.v === "string" && /^VP\b|Valor Pagar/i.test(c.v.trim())) return true; } return false; }; const n = doc.wb.SheetNames.find(s => /cotizador/i.test(s) && !/12\s*m/i.test(s) && tieneVP(doc.wb.Sheets[s])); return n ? doc.wb.Sheets[n] : null; })(), pdf = S("PDF Oferta"), o12 = S("Oferta 12m");
     if (inp) {
       x.ventas = []; for (let i = 3; i <= 30; i++) { const d = cv(inp, "B" + i), v = cv(inp, "C" + i); if (d == null || v == null || typeof v !== "number") continue; const nota = cv(inp, "D" + i); x.ventas.push({ mes: parseDate(d instanceof Date ? d : (typeof d === "number" ? new Date(Math.round((d - 25569) * 864e5)) : d)), v, ubic: "Inputs!C" + i, nota: typeof nota === "string" ? nota : null, formula: cell(inp, "C" + i)?.f || null }); }
       F(f, "plazo", cv(inp, "E3"), "Inputs!E3"); F(f, "fechaFirma", cv(inp, "G3") instanceof Date ? cv(inp, "G3") : (typeof cv(inp, "G3") === "number" ? new Date(Math.round((cv(inp, "G3") - 25569) * 864e5)) : cv(inp, "G3")), "Inputs!G3");
@@ -784,6 +784,8 @@
     }
     if (pdf) { x.plazoOferta = { v: cv(pdf, "C19"), ubic: "'PDF Oferta'!C19" }; x.fechaToday = /TODAY/i.test(cell(pdf, "F2")?.f || ""); }
     if (o12) x.alt12 = { monto: cv(o12, "D2"), tasa: cv(o12, "D4"), pago: cv(o12, "D9") };
+    { const c18Name = c18 ? doc.wb.SheetNames.find(n => doc.wb.Sheets[n] === c18) : null;
+      if (c18Name && c18Name !== "Cotizador 18m") { const fix = o => { if (o && typeof o.ubic === "string") o.ubic = o.ubic.split("'Cotizador 18m'").join("'" + c18Name + "'"); }; Object.values(f).forEach(v => { fix(v); (v && v.more || []).forEach(fix); }); if (x.sinIVA) Object.values(x.sinIVA).forEach(fix); } }
     return { fields: f, x };
   };
 

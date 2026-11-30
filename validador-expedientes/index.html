@@ -285,15 +285,71 @@ function log(msg, cls) { const el = $("#log"); const d = document.createElement(
 function showErr(msg) { $("#errBox").textContent = msg; $("#errBox").hidden = false; }
 
 /* ---------- lectura (pdf.js, OCR con tesseract.js publicado junto a la página, SheetJS) ---------- */
-let ocrWorker = null, ocrFailed = false;
+let ocrWorker = null, ocrFailed = false, ocrErr = "";
 const absUrl = p => new URL(p, location.href).href;
+const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + ": tiempo agotado (" + ms / 1000 + " s)")), ms))]);
+// Trabajador de OCR dentro de la página: imita un Worker (postMessage / onmessage / terminate) y corre el código del
+// trabajador en un ámbito propio. Sirve cuando el navegador no deja crear trabajadores desde un blob.
+function inlineWorkerFrom(src, extra) {
+  const outer = {}; let listeners = [];
+  const w = { onmessage: null, onerror: null,
+    postMessage(data) { setTimeout(() => { const ev = { data }; try { listeners.forEach(fn => fn(ev)); } catch (e) { if (w.onerror) w.onerror(e); else console.error(e); } }, 0); },
+    terminate() { listeners = []; }, addEventListener(t, fn) { if (t === "message") outer.onmessage = fn; if (t === "error") outer.onerror = fn; }, removeEventListener() {} };
+  const target = Object.assign({}, extra || {});
+  const scope = new Proxy(target, {
+    get: (t, k) => k in t ? t[k] : (typeof window[k] === "function" && typeof k === "string" && /^[a-z]/.test(k) ? window[k].bind(window) : window[k]),
+    set: (t, k, v) => { t[k] = v; return true; }, has: (t, k) => (k in t) || (k in window) });
+  Object.assign(target, { self: scope, globalThis: scope, importScripts() {}, WorkerGlobalScope: function () {},
+    location: { href: "inline://ocr/worker.js", origin: "null", protocol: "inline:", pathname: "/ocr/worker.js" },
+    postMessage(data) { setTimeout(() => { const ev = { data }; if (w.onmessage) w.onmessage(ev); if (outer.onmessage) outer.onmessage(ev); }, 0); },
+    addEventListener(t, fn) { if (t === "message") listeners.push(fn); }, removeEventListener() {} });
+  const fetchDelegate = function () { return scope.fetch.apply(scope, arguments); };
+  try { (new Function("self", "globalThis", "window", "importScripts", "postMessage", "addEventListener", "removeEventListener", "location", "fetch", "WorkerGlobalScope", src)).call(scope, scope, scope, undefined, target.importScripts, target.postMessage, target.addEventListener, target.removeEventListener, target.location, fetchDelegate, target.WorkerGlobalScope); }
+  catch (e) { console.error("OCR en página:", e); setTimeout(() => { if (w.onerror) w.onerror(e); }, 0); }
+  return w;
+}
+// Piezas del OCR como texto: motor, trabajador y español (.b64.txt). No se descarga ningún archivo .wasm.
+async function ocrPiezas() {
+  const get = async p => { const r = await fetch(absUrl(p)); if (!r.ok) throw new Error("No se pudo cargar " + p + " (" + r.status + ")"); return r.text(); };
+  let simd = false; try { simd = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch (e) {}
+  const [core, wk, lang] = await Promise.all([get(simd ? "ocr/core/tesseract-core-simd-lstm.wasm.js" : "ocr/core/tesseract-core-lstm.wasm.js"), get("ocr/worker.min.js"), get("ocr/lang/spa.traineddata.b64.txt")]);
+  return { core, wk, lang: lang.trim() };
+}
+const ocrOpts = wp => ({ workerPath: wp, corePath: "https://ocr.local/core/", langPath: "https://ocr.local/lang", gzip: true, workerBlobURL: false, cacheMethod: "none" });
+// Tres formas de arrancar el OCR, en este orden:
+// 1) trabajador armado en un blob con motor, trabajador y español (la forma que ya funciona en el KYC de la liga);
+// 2) el mismo código corriendo dentro de la página, por si el navegador bloquea los blob;
+// 3) los archivos sueltos de siempre (en el archivo independiente, esta línea se cambia por el OCR incrustado).
 async function getOcr() {
   if (ocrWorker || ocrFailed) return ocrWorker;
+  const errs = [];
+  if (!window.Tesseract) { ocrFailed = true; ocrErr = "Tesseract no cargó"; return null; }
+  let P = null;
+  if (location.protocol !== "file:") { try { P = await withTimeout(ocrPiezas(), 120000, "descarga del OCR"); } catch (e) { errs.push(e.message || String(e)); } }
+  if (P) {
+    try {
+      const bin = atob(P.lang), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      const langUrl = URL.createObjectURL(new Blob([u8], { type: "application/octet-stream" }));
+      const patch = "(function(){var _f=self.fetch.bind(self);self.fetch=function(u,o){var s=String(u&&u.url?u.url:u);if(/spa\\.traineddata(\\.gz)?$/.test(s))return _f(" + JSON.stringify(langUrl) + ");return _f(u,o);};})();\n";
+      const wUrl = URL.createObjectURL(new Blob([patch, P.core, "\n;\n", P.wk], { type: "text/javascript" }));
+      ocrWorker = await withTimeout(Tesseract.createWorker("spa", 1, ocrOpts(wUrl)), 90000, "OCR con blob");
+      return ocrWorker;
+    } catch (e) { errs.push(e.message || String(e)); ocrWorker = null; }
+    try {
+      const shim = "(function(){var of=self.fetch;self.fetch=function(u){var s=String(u&&u.url?u.url:u);if(/traineddata/.test(s)){var b=atob(self.__SPA),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return Promise.resolve(new Response(a,{status:200}));}return of.apply(this,arguments);};})();\n";
+      const core = P.core.replace(/^\s*var TesseractCore\b/, "self.TesseractCore");
+      const src = shim + core + "\n;\n" + P.wk;
+      window.__inlineWorker = () => inlineWorkerFrom(src, { __SPA: P.lang });
+      ocrWorker = await withTimeout(Tesseract.createWorker("spa", 1, ocrOpts("inline://ocr")), 90000, "OCR dentro de la página");
+      return ocrWorker;
+    } catch (e) { errs.push(e.message || String(e)); ocrWorker = null; }
+  }
   try {
-    if (!window.Tesseract) throw new Error("Tesseract no cargó");
-    // El idioma se publica como .wasm; el "?v=" hace que la ruta que arma tesseract apunte a ese archivo.
+    // El idioma se publica también como .wasm; el "?v=" hace que la ruta que arma tesseract apunte a ese archivo.
     ocrWorker = await Tesseract.createWorker("spa", 1, { workerPath: absUrl("ocr/worker.min.js"), corePath: absUrl("ocr/core/"), langPath: absUrl("ocr/lang/spa-traineddata.wasm?v="), gzip: true, workerBlobURL: false, cacheMethod: "none" });
-  } catch (e) { console.error(e); ocrFailed = true; ocrWorker = null; }
+    return ocrWorker;
+  } catch (e) { errs.push(e.message || String(e)); }
+  console.error("OCR:", errs); ocrFailed = true; ocrWorker = null; ocrErr = errs.join(" · ");
   return ocrWorker;
 }
 async function ocrCanvas(canvas) {
@@ -392,7 +448,7 @@ $("#runBtn").addEventListener("click", async () => {
     if (DOCS.length) { GROUPS = CruceEngine.groupDocs(DOCS).map((docs, i) => ({ id: "g" + Date.now() + i, docs })); GROUPS.forEach(crossGroup); }
   } finally {
     running = false; $("#stopBtn").hidden = true; drawFiles(); render();
-    if (ocrFailed) showErr("El OCR no se pudo cargar en esta ventana: las páginas escaneadas (KYC, firmas del procesador) quedaron sin leer y aparecen como dudas.");
+    if (ocrFailed) showErr("El OCR no se pudo cargar en esta ventana: las páginas escaneadas (KYC, firmas del procesador) quedaron sin leer y aparecen como dudas." + (ocrErr ? " Detalle: " + ocrErr : ""));
   }
 });
 /* ---------- versiones ---------- */
