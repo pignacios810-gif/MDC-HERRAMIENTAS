@@ -238,6 +238,7 @@
       F(f, "monto", ms[0], "Car\u00e1tula (" + pg(car) + ")"); F(f, "total", ms[1], "Car\u00e1tula (" + pg(car) + ")");
       F(f, "plazo", +grab(t, /PLAZO DEL CR[\u00c9E]DITO:\s*(\d+)/i) || null, "Car\u00e1tula (" + pg(car) + ")");
       x.diaPago = grab(t, /Fecha l[\u00edi]mite de pago:\s*(.+?)(?:PLAZO|Fecha de corte|$)/i);
+      { const une = t.match(/Unidad Especializada[\s\S]{0,120}?Domicilio:\s*([\s\S]+?)(?=\s*(?:Tel[\u00e9e]fono|Correo electr|P[\u00e1a]gina de Internet|$))/i); if (une) x.domUNE = { v: une[1].replace(/\s+/g, " ").trim(), ubic: "Car\u00e1tula, Unidad Especializada de Atenci\u00f3n a Usuarios (" + pg(car) + ")" }; }
     }
     // proemio y cierre
     const pro = findPage(P, /CONTRATO DE APERTURA DE CR[\u00c9E]DITO SIMPLE DE FECHA/);
@@ -290,6 +291,8 @@
       if (clabeF) x.clabes.push({ uso: "Fideicomiso \u2014 cuenta concentradora (ref. 9)", banco: bancoF, clabe: clabeF.replace(/\D/g, ""), cuenta: "", ubic: u("ref. 9"), titular: titF });
       F(f, "emailNotif", b(/11\.2 Correo/), u("ref. 11.2"));
       F(f, "emailCliente", b(/10\.1\.1 Correo/), u("ref. 10.1.1 (correo autorizado)"));
+      { const R10 = /Referencia 10\./; x.autorizada = { nombre: b(/10\.1 Nombre completo/), rfc: b(/^RFC:?$/i, R10), curp: b(/^CURP:?$/i, R10), correo: b(/10\.1\.1 Correo/), ubic: u("ref. 10.1") };
+        const fl = pageFlat(dg), fi = fl.search(/\bFirmas\b/); x.firmasADG = { texto: fi >= 0 ? fl.slice(fi) : "", ubic: u("bloque de firmas") }; }
       const firmaDate = grab(pageFlat(dg), new RegExp("Ciudad de M[\u00e9e]xico,?\\s*(?:a\\s+)?" + DATE_WORDS, "i"));
       if (firmaDate) x.fechaBloqueFirma = { v: firmaDate, ubic: u("bloque de firmas") };
     }
@@ -329,6 +332,8 @@
       F(f, "referencia", refP, u("ref. 9"));
       if (clabeF) x.clabes.push({ uso: "Fideicomiso \u2014 cuenta concentradora (ref. 9)", banco: bancoF, clabe: clabeF.replace(/\D/g, ""), cuenta: "", ubic: u("ref. 9"), titular: titF });
       F(f, "emailNotif", b(/11\.2 Correo/), u("ref. 11.2"));
+      { const R10 = /Referencia 10\./; x.autorizada = { nombre: b(/10\.1 Nombre completo/), rfc: b(/^RFC:?$/i, R10), curp: b(/^CURP:?$/i, R10), correo: b(/10\.1\.1 Correo/), ubic: u("ref. 10.1") };
+        const fl = pageFlat(dgf), fi = fl.search(/\bFirmas\b/); x.firmasADG = { texto: fi >= 0 ? fl.slice(fi) : "", ubic: u("bloque de firmas") }; }
       const firmaDate = grab(pageFlat(dgf), new RegExp("Ciudad de M[\u00e9e]xico,?\\s*(?:a\\s+)?" + DATE_WORDS, "i"));
       if (firmaDate) x.fechaBloqueFirma = { v: firmaDate, ubic: u("bloque de firmas") };
     }
@@ -406,7 +411,7 @@
     // domiciliaciones
     P.filter(p => /domiciliaci[\u00f3o]n de pagos/i.test(pageFlat(p))).forEach(p => {
       const t = pageText(p), u = "Domiciliaci\u00f3n (" + pg(p) + ")";
-      const d = { credito: grab(t, /Cr[\u00e9e]dito a pagar:\s*(\S+)/), cuenta: grab(t, /cargo:\s*(\S+)/), banco: grab(t, /Banco donde se maneja la cuenta:\s*(.+)/), clabe: grab(t, /CLABE de la cuenta:\s*(\d{18})/), monto: money(grab(t, /Monto del cargo mensual que se realizar[\u00e1a]:\s*\$?([\d,.]+)/)), autoriza: grab(t, /Autoriza:\s*(.+)/), multiplos: grab(t, /m[\u00fau]ltiplos de \$?([\d,]+)/), ubic: u };
+      const d = { credito: grab(t, /Cr[\u00e9e]dito a pagar:\s*(\S+)/), cuenta: grab(t, /cargo:\s*(\S+)/), banco: grab(t, /Banco donde se maneja la cuenta:\s*(.+)/), clabe: grab(t, /CLABE de la cuenta:\s*(\d{18})/), monto: money(grab(t, /Monto del cargo mensual que se realizar[\u00e1a]:\s*\$?([\d,.]+)/)), autoriza: grab(t, /Autoriza:\s*(.+)/), multiplos: grab(t, /m[\u00fau]ltiplos de \$?([\d,]+)/), periodicidad: grab(t, /Periodicidad del Pago:\s*(.+)/i), dia: grab(t, /solicita realizar el pago:\s*(.+)/i), representacion: grab(t, /En representaci[\u00f3o]n de:\s*(.+)/i), titulo: grab(pageFlat(p), /domiciliaci[\u00f3o]n de pagos a\s+(Cr[\u00e9e]dito\s+\S+\s+\S+)/i), ubic: u };
       x.domis.push(d);
       if (d.clabe) x.clabes.push({ uso: "Acreditado \u2014 domiciliaci\u00f3n", banco: d.banco, clabe: d.clabe, cuenta: d.cuenta, ubic: u });
       F(f, "credito", d.credito, u); F(f, "pagoDomiciliado", d.monto, u);
@@ -745,14 +750,17 @@
 
   E.extractCotizador = function (doc) {
     const f = {}, x = {}; const S = n => doc.wb.Sheets[doc.wb.SheetNames.find(s => norm(s) === norm(n))];
-    const inp = S("Inputs"), c18 = S("Cotizador 18m"), pdf = S("PDF Oferta"), o12 = S("Oferta 12m");
+    const inp = S("Inputs"), c18 = S("Cotizador 18m") || (() => { const n = doc.wb.SheetNames.find(s => /^Cotizador\s*\d+\s*m$/i.test(s.trim()) && !/^Cotizador\s*12\s*m$/i.test(s.trim())); return n ? doc.wb.Sheets[n] : null; })(), pdf = S("PDF Oferta"), o12 = S("Oferta 12m");
     if (inp) {
       x.ventas = []; for (let i = 3; i <= 30; i++) { const d = cv(inp, "B" + i), v = cv(inp, "C" + i); if (d == null || v == null || typeof v !== "number") continue; const nota = cv(inp, "D" + i); x.ventas.push({ mes: parseDate(d instanceof Date ? d : (typeof d === "number" ? new Date(Math.round((d - 25569) * 864e5)) : d)), v, ubic: "Inputs!C" + i, nota: typeof nota === "string" ? nota : null, formula: cell(inp, "C" + i)?.f || null }); }
       F(f, "plazo", cv(inp, "E3"), "Inputs!E3"); F(f, "fechaFirma", cv(inp, "G3") instanceof Date ? cv(inp, "G3") : (typeof cv(inp, "G3") === "number" ? new Date(Math.round((cv(inp, "G3") - 25569) * 864e5)) : cv(inp, "G3")), "Inputs!G3");
       F(f, "razon", cv(inp, "F7"), "Inputs!F7"); F(f, "idExpediente", String(cv(inp, "F8") ?? ""), "Inputs!F8");
     }
     if (c18) {
-      x.multFormula = !!cell(c18, "D4")?.f; x.sdgcFormula = cell(c18, "D6")?.f || null;
+      // Celdas del bloque con IVA localizadas por su etiqueta en la columna C (si no se encuentra la etiqueta, la celda de siempre)
+      const labC = (re, def) => { for (let r = 2; r <= 30; r++) { const l = cv(c18, "C" + r); if (typeof l === "string" && re.test(l.trim())) return "D" + r; } return def; };
+      const cD = { prom: labC(/^Ventas mensuales/i, "D3"), mult: labC(/^Meses ventas/i, "D4"), tasa: labC(/^Tasa$/i, "D5"), sgdcRate: labC(/^Comisi[\u00f3o]n por SGDC/i, "D6"), monto: labC(/^Monto$/i, "D8"), plazo: labC(/^Plazo$/i, "D9"), solo: labC(/s[\u00f3o]lo inter[\u00e9e]s/i, "D10"), apertura: labC(/^Comisi[\u00f3o]n Apertura/i, "D11"), sgdcMonto: labC(/^Comisi[\u00f3o]n SGDC Monto/i, "D12"), pago: labC(/^Amortizaci[\u00f3o]n Mensual/i, "D13"), vp: labC(/^VP\b|Valor Pagar[\u00e9e]/i, "D14"), ret: labC(/^Retenci[\u00f3o]n/i, "D15") };
+      x.multFormula = !!cell(c18, cD.mult)?.f; x.sdgcFormula = cell(c18, cD.sgdcRate)?.f || null;
       // Bloque "Cotizador s/IVA" (normalmente columnas M:N): misma estructura que el bloque con IVA, con la tasa SDGC sin IVA ya redondeada
       {
         const colName = c => { let s = ""; c++; while (c > 0) { const m = (c - 1) % 26; s = String.fromCharCode(65 + m) + s; c = Math.floor((c - 1) / 26); } return s; };
@@ -762,17 +770,17 @@
           const col = colName(found.c + 1), row = n => col + (found.r + n);
           const lbl = n => String(cv(c18, colName(found.c) + (found.r + n)) || "");
           const pick = re => { for (let n = 1; n <= 14; n++) if (re.test(lbl(n))) return { v: cv(c18, row(n)), ubic: "'Cotizador 18m'!" + row(n), f: cell(c18, row(n))?.f || null }; return null; };
-          x.sinIVA = { rate: pick(/Comisi[\u00f3o]n por SGDC/i), monto: pick(/Comisi[\u00f3o]n SGDC Monto/i), apertura: pick(/Comisi[\u00f3o]n Apertura/i), ret: pick(/Retenci/i), cat: pick(/CAT/i), vp: pick(/^VP/i) };
+          x.sinIVA = { rate: pick(/Comisi[\u00f3o]n por SGDC/i), monto: pick(/Comisi[\u00f3o]n SGDC Monto/i), apertura: pick(/Comisi[\u00f3o]n Apertura/i), ret: pick(/Retenci/i), cat: pick(/CAT|Tasa Activa/i), vp: pick(/^VP/i) };
         }
       }
       x.intRows = []; for (let r = 21; r <= 40; r++) { const n = cv(c18, "B" + r), d = cv(c18, "D" + r); if (typeof n === "number" && n >= 1 && typeof d === "number") x.intRows.push(r2(d)); }
-      x.promedio = cv(c18, "D3"); x.mult = cv(c18, "D4"); x.sdgcRate = cv(c18, "D6"); x.soloInteres = cv(c18, "D10"); x.apertura = cv(c18, "D11"); x.sdgcCIVA = cv(c18, "D12"); x.neto = cv(c18, "H18") != null ? Math.abs(cv(c18, "H18")) : null; x.plazoBase = cv(c18, "D9");
-      F(f, "monto", cv(c18, "D8"), "'Cotizador 18m'!D8"); F(f, "tasaOrd", pct(cv(c18, "D5")), "'Cotizador 18m'!D5");
-      F(f, "total", r2(cv(c18, "D14")), "'Cotizador 18m'!D14"); F(f, "pagoMensual", r2(cv(c18, "D13")), "'Cotizador 18m'!D13 (pago de la oferta)");
-      F(f, "retencion", pct(cv(c18, "D15")), "'Cotizador 18m'!D15"); F(f, "cat", pct(cv(c18, "R9")), "'Cotizador 18m'!R9");
+      x.promedio = cv(c18, cD.prom); x.mult = cv(c18, cD.mult); x.sdgcRate = cv(c18, cD.sgdcRate); x.soloInteres = cv(c18, cD.solo); x.apertura = cv(c18, cD.apertura); x.sdgcCIVA = cv(c18, cD.sgdcMonto); x.neto = cv(c18, "H18") != null ? Math.abs(cv(c18, "H18")) : null; x.plazoBase = cv(c18, cD.plazo);
+      F(f, "monto", cv(c18, cD.monto), "'Cotizador 18m'!" + cD.monto); F(f, "tasaOrd", pct(cv(c18, cD.tasa)), "'Cotizador 18m'!" + cD.tasa);
+      F(f, "total", r2(cv(c18, cD.vp)), "'Cotizador 18m'!" + cD.vp); F(f, "pagoMensual", r2(cv(c18, cD.pago)), "'Cotizador 18m'!" + cD.pago + " (pago de la oferta)");
+      F(f, "retencion", pct(cv(c18, cD.ret)), "'Cotizador 18m'!" + cD.ret); if (x.sinIVA?.cat?.v != null) F(f, "cat", pct(x.sinIVA.cat.v), x.sinIVA.cat.ubic + " (CAT / Tasa Activa esperada s/IVA)"); else F(f, "cat", pct(cv(c18, "R9")), "'Cotizador 18m'!R9");
       const a21 = cv(c18, "A21"); if (a21) F(f, "primerPago", typeof a21 === "number" ? new Date(Math.round((a21 - 25569) * 864e5)) : a21, "'Cotizador 18m'!A21");
       for (const r of [36, 35, 37, 34]) { const a = cv(c18, "A" + r); if (a) { F(f, "vencimiento", typeof a === "number" ? new Date(Math.round((a - 25569) * 864e5)) : a, "'Cotizador 18m'!A" + r); break; } }
-      if (x.sdgcCIVA) F(f, "comSDGC", r2(x.sdgcCIVA / 1.16), "'Cotizador 18m'!D12 \u00f7 1.16");
+      if (x.sdgcCIVA) F(f, "comSDGC", r2(x.sdgcCIVA / 1.16), "'Cotizador 18m'!" + cD.sgdcMonto + " \u00f7 1.16");
     }
     if (pdf) { x.plazoOferta = { v: cv(pdf, "C19"), ubic: "'PDF Oferta'!C19" }; x.fechaToday = /TODAY/i.test(cell(pdf, "F2")?.f || ""); }
     if (o12) x.alt12 = { monto: cv(o12, "D2"), tasa: cv(o12, "D4"), pago: cv(o12, "D9") };
@@ -1064,15 +1072,18 @@
     {
       const fmtD = iso => iso ? iso.split("-").reverse().join("/") : "";
       const grpA = [];
-      const pushA = (doc, ubic, v) => { const d = parseDate(v); if (d) grpA.push({ doc, ubic, v, d }); };
+      const pushA = (doc, ubic, v, ocr) => { const d = parseDate(v); if (d) grpA.push({ doc, ubic, v, d, ocr: !!ocr }); };
       const fpC = get("contrato", "fechaProcesador"); if (fpC) [fpC, ...(fpC.more || [])].forEach(e => pushA("Contrato", e.ubic, e.v));
       const fpV = get("convenio", "fechaProcesador"); if (fpV) [fpV, ...(fpV.more || [])].forEach(e => pushA("Convenio de adhesi\u00f3n", e.ubic, e.v));
       if (one("convenio")) {
         const cvT2 = one("convenio").pages.map(p => pageFlat(p)).join(" ").replace(/\s+/g, " ");
         [...cvT2.matchAll(new RegExp("Contrato de Afiliaci[\u00f3o]n del Comercio[^.]{0,80}?celebrado el " + DATE_WORDS, "gi"))].forEach(m => { if (!grpA.some(g => /Notificaci/.test(g.ubic) && g.v === m[1])) pushA("Convenio de adhesi\u00f3n", "Notificaci\u00f3n al procesador ('celebrado el \u2026')", m[1]); });
       }
+      if (one("contrato")) one("contrato").pages.forEach(p => { const m = pageFlat(p).match(/Fecha de Afiliaci[\u00f3o]n:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/i); if (m && !grpA.some(g => g.ubic.includes("(p." + p.no + ")"))) pushA("Contrato", `Contrato con el procesador, hoja de firmas ('Fecha de Afiliaci\u00f3n', p.${p.no})`, m[1], p.source === "ocr"); });
       const distA = [...new Set(grpA.map(g => g.d))];
-      if (grpA.length >= 2 && distA.length > 1) covered.add("fechaProcesador"), disc("Alta", "Fecha del contrato con el procesador (Anexo B, Anexo A del convenio y notificaci\u00f3n)", grpA.map(g => `${g.doc}, ${g.ubic}: ${g.v}`).join(" | "), `Se encontraron ${distA.length} fechas distintas: ${distA.map(fmtD).join(", ")}.`, "Estas tres fechas siempre deben coincidir entre s\u00ed (pueden ser distintas a la fecha de firma).");
+      const cntA = {}; grpA.forEach(g => cntA[g.d] = (cntA[g.d] || 0) + 1); const majA = Object.keys(cntA).sort((a, b) => cntA[b] - cntA[a])[0]; const outA = grpA.filter(g => g.d !== majA);
+      if (grpA.length >= 3 && distA.length > 1 && outA.every(g => g.ocr)) duda("Contrato", outA.map(g => g.ubic).join("; "), `Fecha le\u00edda con OCR: ${outA.map(g => g.v).join(", ")}; en los dem\u00e1s apartados: ${fmtD(majA)}.`, "Puede ser un error de lectura del escaneo.", `\u00bfLa fecha del contrato con el procesador es ${fmtD(majA)}?`);
+      else if (grpA.length >= 2 && distA.length > 1) covered.add("fechaProcesador"), disc("Alta", "Fecha del contrato con el procesador (Anexo B, Anexo A del convenio y notificaci\u00f3n)", grpA.map(g => `${g.doc}, ${g.ubic}: ${g.v}`).join(" | "), `Se encontraron ${distA.length} fechas distintas: ${distA.map(fmtD).join(", ")}.`, "Estas tres fechas siempre deben coincidir entre s\u00ed (pueden ser distintas a la fecha de firma).");
       else if (grpA.length === 1 && (one("contrato") && one("convenio"))) duda("Contrato / Convenio", grpA[0].ubic, `Solo se encontr\u00f3 la fecha del procesador en un lugar (${grpA[0].v}).`, "No se pudo leer en los otros dos apartados para confirmar que coincidan.", "\u00bfAnexo B, Anexo A del convenio y notificaci\u00f3n traen la misma fecha?");
       report.fechasProcesador = grpA;
       // Inventario de TODAS las fechas del expediente (contrato, pagar\u00e9, convenio, KYC, TA, cotizador) con documento,
@@ -1292,7 +1303,7 @@
       if (subs.length && !others.length) {
         fr.st = "Diferencia menor"; covered.add("razon");
         report.resumen.forEach(r => { if (r.campo === fr.label) { r.st = "Diferencia menor"; r.obs = "Nombre incompleto en " + subs.map(e => e.doc).join(", ") + ". " + (r.obs || ""); } });
-        subs.forEach(e => disc("Baja", "Nombre incompleto", `${e.doc}, ${e.ubic}: '${e.v}'.`, `Resto de documentos: '${nombre}'.`, "Falta parte del nombre de la acreditada en ese documento."));
+        subs.forEach(e => disc("Media", "Nombre incompleto", `${e.doc}, ${e.ubic}: '${e.v}'.`, `Resto de documentos: '${nombre}'.`, "Falta parte del nombre de la acreditada en ese documento."));
       }
     }
     if (pf) {
@@ -1302,15 +1313,17 @@
       (C.domPF || []).forEach(d => {
         const lab = "Domicilio " + d.tipo.toLowerCase();
         report.resumen.push({ cat: "Domicilios", campo: lab, valor: addrText(d), doc: "Contrato", ubic: d.ubic, st: "", obs: "" });
+        // Regla acordada (30/11/2026): los domicilios del Anexo de Datos Generales deben venir en el pagar\u00e9 y en el convenio de adhesi\u00f3n; el KYC puede no traerlos.
+        const txtOf = k => (one(k)?.pages || []).map(p => pageFlat(p)).join(" ");
         const checks = [];
-        if (PG.domicilios?.length) checks.push(["Pagar\u00e9", PG.domicilios.map(x2 => x2.texto).join(" | "), PG.domicilios[0].ubic]);
-        if (CV.domOct) checks.push(["Convenio de adhesi\u00f3n", CV.domOct, "Cl\u00e1usula Octava"]);
+        if (one("pagare")) checks.push(["Pagar\u00e9", [...(PG.domicilios || []).map(x2 => x2.texto), txtOf("pagare")].join(" | "), PG.domicilios?.[0]?.ubic || "Pagar\u00e9"]);
+        if (one("convenio")) checks.push(["Convenio de adhesi\u00f3n", [CV.domOct || "", txtOf("convenio")].join(" | "), CV.domOct ? "Cl\u00e1usula Octava" : "Convenio de adhesi\u00f3n"]);
         if (K.texto) checks.push(["KYC", (K.domicilios || []).map(x2 => [x2.calle, x2.colonia, x2.cp].join(" ")).join(" | ") || K.texto, (K.domicilios || [])[0]?.ubic || "KYC"]);
         const res = checks.map(([doc, txt, ub]) => ({ doc, ok: addrIn(d, txt), ub, txt }));
-        res.forEach(r => report.resumen.push({ cat: "Domicilios", campo: lab, valor: r.ok ? "Aparece" : "No aparece", doc: r.doc, ubic: r.ub, st: r.ok ? "S\u00ed" : (r.doc === "Convenio de adhesi\u00f3n" ? "Diferencia menor" : "No"), obs: r.ok ? "" : (r.doc === "Convenio de adhesi\u00f3n" ? "El convenio solo se\u00f1ala un domicilio para notificaciones." : `El ${lab} del contrato (${addrText(d)}) no se encontr\u00f3 en ${r.doc}.`) }));
-        const status = res.some(r => !r.ok && r.doc !== "Convenio de adhesi\u00f3n") ? "No" : "S\u00ed";
+        res.forEach(r => report.resumen.push({ cat: "Domicilios", campo: lab, valor: r.ok ? "Aparece" : "No aparece", doc: r.doc, ubic: r.ub, st: r.ok ? "S\u00ed" : (r.doc === "KYC" ? "Diferencia menor" : "No"), obs: r.ok ? "" : (r.doc === "KYC" ? "No aparece en el KYC; ah\u00ed puede no venir y no se marca como discrepancia." : `El ${lab} del contrato (${addrText(d)}) no se encontr\u00f3 en ${r.doc}.`) }));
+        const status = res.some(r => !r.ok && r.doc !== "KYC") ? "No" : "S\u00ed";
         report.resumen.forEach(r => { if (r.campo === lab && r.doc === "Contrato" && r.st === "") r.st = status; });
-        res.filter(r => !r.ok && r.doc !== "Convenio de adhesi\u00f3n").forEach(r => disc("Media", `${lab} en ${r.doc}`, `Contrato, ${d.ubic}: ${addrText(d)}.`, r.doc === "KYC" ? `KYC: ${(K.domicilios || []).length ? (K.domicilios || []).map(x2 => x2.tipo + ": " + [x2.calle, x2.colonia, x2.cp].filter(Boolean).join(", ")).join("; ") : "no se encontr\u00f3 el domicilio"}.` : `${r.doc}: ${r.txt}.`, `El ${lab} del contrato no aparece en ${r.doc === "KYC" ? "el KYC" : "el " + r.doc.toLowerCase()}.`));
+        res.filter(r => !r.ok && r.doc !== "KYC").forEach(r => disc("Media", `${lab} no incluido en ${r.doc === "Pagar\u00e9" ? "el pagar\u00e9" : "el convenio de adhesi\u00f3n"}`, `Contrato, ${d.ubic}: ${addrText(d)}.`, `${r.doc}: no aparece ese domicilio.`, "Los domicilios del Anexo de Datos Generales deben venir en el pagar\u00e9 y en el convenio de adhesi\u00f3n."));
       });
       (K.domicilios || []).forEach(d => report.resumen.push({ cat: "Domicilios", campo: "Domicilio en KYC (" + d.tipo + ")", valor: [d.calle, d.colonia, d.cp ? "C.P. " + d.cp : null, d.anios ? d.anios + " a\u00f1os" : null].filter(Boolean).join(", "), doc: "KYC", ubic: d.ubic, st: "Solo en un documento", obs: "Le\u00eddo con OCR." }));
     }
@@ -1349,6 +1362,152 @@
     if (rows0.length && C.domis?.length) { const p1 = rows0[0].pago, dm = [...new Set(C.domis.map(d => d.monto).filter(Boolean))]; if (dm.length && dm.every(m => Math.abs(m - p1) >= 0.005) && [...new Set(rows0.map(r => r.pago))].length > 1 && !report.discrepancias.some(d2 => d2.campo === "Monto de la domiciliaci\u00f3n")) disc("Baja", "Pago 1 vs monto domiciliado", `Calendario: pago 1 = ${fmtMoney(p1)}; dem\u00e1s pagos ${fmtMoney(modeOf(rows0.map(r => r.pago)))}.`, `Domiciliaciones: ${dm.map(fmtMoney).join(", ")}.`, "El monto domiciliado no coincide con el primer pago."); }
     if (PG.hojasTexto && /^\d+ Hoja$/i.test(PG.hojasTexto) && +PG.hojasTexto.split(" ")[0] > 1) disc("Baja", "Hojas del pagar\u00e9", `Pagar\u00e9: 'se suscribe en ${PG.hojasTexto}'.`, "Deber\u00eda decir 'Hojas'.", "Error de redacci\u00f3n.");
 
+    // ===== Reglas acordadas (30/11/2026, documento de reglas): car\u00e1tula, c\u00f3digos postales, domicilios incluidos, personas
+    //       autorizadas, bloque de firmas, Anexo A, Anexo D, Anexo F, domiciliaciones y Anexo B del convenio =====
+    const NRX = (() => {
+      const out = {};
+      const esPF = !!C.personaFisica;
+      const txtOf = k => (one(k)?.pages || []).map(p => pageFlat(p)).join(" \n ");
+      const acred = get("contrato", "razon")?.v || "", repr = get("contrato", "representante")?.v || "";
+      const cpOf = v => (String(v ?? "").match(/\d{4,5}/) || [])[0] || null;
+      const hasAll = (hay, name) => { const H = " " + norm(hay) + " "; const toks = norm(name).split(" ").filter(w => w.length > 2); return toks.length > 0 && toks.every(w => H.includes(" " + w + " ")); };
+
+      // 1) Domicilio de la Unidad Especializada en la car\u00e1tula: siempre el mismo texto
+      const UNE = "Avenida Insurgentes Sur 1458, Piso 12, Col. Actipan, C.P. 03230, Benito Ju\u00e1rez, Entidad Federativa: Ciudad de M\u00e9xico.";
+      if (C.domUNE?.v) {
+        if (norm(C.domUNE.v) !== norm(UNE)) disc("Media", "Domicilio de la car\u00e1tula (Unidad Especializada)", `${C.domUNE.ubic}: '${C.domUNE.v}'.`, `Debe decir siempre: '${UNE}'`, /C\.?\s*P\.?\s*3230\b/i.test(C.domUNE.v) ? "El c\u00f3digo postal est\u00e1 con 4 d\u00edgitos (3230); el correcto es 03230." : "Es un texto fijo de la car\u00e1tula.");
+      } else if (one("contrato")) duda("Contrato", "Car\u00e1tula", "No encontr\u00e9 el domicilio de la Unidad Especializada en la car\u00e1tula.", "Debe venir siempre con el mismo texto.", `\u00bfLa car\u00e1tula dice '${UNE}'?`);
+
+      // 2) C\u00f3digos postales: siempre 5 d\u00edgitos
+      const bad = new Map();
+      const addBad = (doc, ubic, cp, ocr) => { const k = doc + "|" + cp; if (!bad.has(k)) bad.set(k, { doc, ubic: [], cp, ocr }); const e = bad.get(k); if (!e.ubic.includes(ubic)) e.ubic.push(ubic); e.ocr = e.ocr && ocr; };
+      const RE_CP = /(?:\bC\.\s?P\.?|\bCP\b\.?|C[\u00f3o]digo Postal:?)\s*:?\s*(\d{3,6})(?!\d)(?!\.\d)/gi;
+      [["contrato", "Contrato"], ["pagare", "Pagar\u00e9"], ["convenio", "Convenio de adhesi\u00f3n"], ["csf", "Constancia fiscal"], ["kyc", "KYC"]].forEach(([k, lab]) => {
+        (one(k)?.pages || []).forEach(p => { const t = pageFlat(p); if (k === "contrato" && /CAR[\u00c1A]TULA DE CR[\u00c9E]DITO/.test(t)) return; for (const m of t.matchAll(RE_CP)) if (m[1].length !== 5) addBad(lab, "p." + p.no, m[1], p.source === "ocr"); });
+      });
+      ["domCP", "avalCP"].forEach(key => { const v = get("contrato", key); const dg = v?.v != null ? String(v.v).replace(/\D/g, "") : ""; if (dg && dg.length !== 5) addBad("Contrato", v.ubic, dg, false); });
+      (C.domPF || []).forEach(d => { const dg = String(d.cp || "").replace(/\D/g, ""); if (dg && dg.length !== 5) addBad("Contrato", d.ubic, dg, false); });
+      bad.forEach(e => {
+        const fix = e.cp.length === 4 ? ` Si le falta el cero inicial, ser\u00eda 0${e.cp}.` : "";
+        if (e.ocr) duda(e.doc, e.ubic.join(", "), `C.P. ${e.cp} (${e.cp.length} d\u00edgitos), le\u00eddo con OCR.`, "Puede ser un error de lectura.", "\u00bfCu\u00e1l es el c\u00f3digo postal correcto (5 d\u00edgitos)?");
+        else disc("Media", `C\u00f3digo postal con ${e.cp.length} d\u00edgitos`, `${e.doc}, ${e.ubic.join(", ")}: C.P. ${e.cp}.`, `Los c\u00f3digos postales tienen 5 d\u00edgitos.${fix}`, "Un c\u00f3digo postal incompleto no identifica bien el domicilio.");
+      });
+
+      // 3) Domicilios incluidos (persona moral): el fiscal y operativo del Anexo de Datos Generales en pagar\u00e9 y convenio;
+      //    el del obligado solidario en el pagar\u00e9. El KYC puede no traerlos.
+      const adgPM = !esPF && get("contrato", "domCalle")?.v ? { calle: get("contrato", "domCalle").v, colonia: get("contrato", "domColonia")?.v, municipio: get("contrato", "domMunicipio")?.v, cp: cpOf(get("contrato", "domCP")?.v), ubic: get("contrato", "domCalle").ubic } : null;
+      if (adgPM) [["pagare", "Pagar\u00e9", "el pagar\u00e9"], ["convenio", "Convenio de adhesi\u00f3n", "el convenio de adhesi\u00f3n"]].forEach(([k, lab, art]) => {
+        if (!one(k) || get(k, "domCalle")?.v) return; // si el documento trae el domicilio, ya se compara campo por campo
+        if (addrIn(adgPM, txtOf(k)) === false) disc("Media", `Domicilio fiscal y operativo no incluido en ${art}`, `Contrato, ${adgPM.ubic}: ${addrText(adgPM)}.`, `${lab}: no aparece ese domicilio.`, "Los domicilios del Anexo de Datos Generales deben venir en el pagar\u00e9 y en el convenio de adhesi\u00f3n.");
+      });
+      const avC = get("contrato", "avalCalle");
+      if (avC?.v && !C.sinObligado && one("pagare") && !get("pagare", "avalCalle")?.v) {
+        const a = { calle: avC.v, cp: cpOf(get("contrato", "avalCP")?.v) };
+        if (addrIn(a, txtOf("pagare")) === false) disc("Media", "Domicilio del obligado solidario no incluido en el pagar\u00e9", `Contrato, ${avC.ubic}: ${addrText(a)}.`, "Pagar\u00e9: no aparece ese domicilio.", "El domicilio del obligado solidario del Anexo de Datos Generales debe coincidir con el del pagar\u00e9.");
+      }
+
+      // 4) Anexo A: la ubicaci\u00f3n debe coincidir con el domicilio operativo del Anexo de Datos Generales
+      const opDom = esPF ? (C.domPF || []).find(d => /operativo/i.test(d.tipo)) : adgPM;
+      if (one("contrato")) {
+        const suc = C.sucursales || [];
+        if (!suc.length) duda("Contrato", "Anexo A", "No encontr\u00e9 la ubicaci\u00f3n o direcci\u00f3n en el Anexo A.", opDom ? `El domicilio operativo del Anexo de Datos Generales es ${addrText(opDom)}.` : "No se pudo comparar con el domicilio operativo.", "\u00bfEl Anexo A trae la direcci\u00f3n del negocio?");
+        else if (opDom && !suc.some(s => addrIn(opDom, s.dom))) disc("Media", "Direcci\u00f3n del Anexo A distinta al domicilio operativo", `Contrato, Anexo A: ${suc.map(s => s.dom).join(" | ")}.`, `Anexo de Datos Generales, domicilio operativo: ${addrText(opDom)}.`, "La direcci\u00f3n del Anexo A debe coincidir con el domicilio operativo del Anexo de Datos Generales.");
+      }
+
+      // 5) Listado de personas y correos autorizados (ref. 10): igual a la acreditada (persona f\u00edsica) o al representante legal (persona moral)
+      const AU = C.autorizada;
+      if (AU && one("contrato")) {
+        const quien = esPF ? "la acreditada (ref. 4)" : "el representante legal (ref. 3.1)", nom = esPF ? acred : repr;
+        const why = "El listado de personas autorizadas debe coincidir con la acreditada o, en persona moral, con el representante legal.";
+        if (!AU.nombre) disc("Media", "Persona autorizada (ref. 10) sin nombre", `${AU.ubic}: vac\u00edo.`, `Debe ser ${quien}: ${nom || "\u2014"}.`, why);
+        else if (nom && norm(AU.nombre) !== norm(nom)) disc("Media", "Persona autorizada (ref. 10) distinta", `${AU.ubic}: ${AU.nombre}.`, `Contrato, ${quien}: ${nom}.`, why);
+        if (esPF) [["rfc", "RFC"], ["curp", "CURP"]].forEach(([k, lab]) => { const a = AU[k], b = get("contrato", k)?.v; if (a && b && squash(a).toUpperCase() !== squash(b).toUpperCase()) disc("Media", `${lab} de la persona autorizada (ref. 10)`, `${AU.ubic}: ${a}.`, `Contrato, datos de la acreditada: ${b}.`, why); });
+        const obl = get("contrato", "obligado")?.v;
+        const mail = esPF ? get("contrato", "emailCliente")?.v : (repr && obl && norm(repr) === norm(obl) ? get("contrato", "emailObligado")?.v : null);
+        if (!AU.correo) disc("Media", "Correo autorizado (ref. 10.1.1) vac\u00edo", `${AU.ubic}: sin correo.`, `Debe venir el correo de ${esPF ? "la acreditada" : "el representante legal"}.`, "En el listado de personas autorizadas debe estar el correo del cliente o del representante legal.");
+        else if (mail && norm(AU.correo) !== norm(mail)) disc("Media", "Correo autorizado (ref. 10.1.1) distinto", `${AU.ubic}: ${AU.correo}.`, `Contrato, ${esPF ? "correo de la acreditada (ref. 4)" : "correo del representante (ref. 5)"}: ${mail}.`, "En el listado de personas autorizadas debe estar el correo del cliente o del representante legal.");
+      }
+
+      // 6) Bloque de firmas del Anexo de Datos Generales: acreditada, representante (persona moral) y obligado solidario
+      const FB = C.firmasADG?.texto || "";
+      if (FB) {
+        const falta = [];
+        if (acred && !hasAll(FB, acred)) falta.push(`la acreditada (${acred})`);
+        if (!esPF && repr && !hasAll(FB, repr)) falta.push(`el representante legal (${repr})`);
+        const obl = get("contrato", "obligado")?.v;
+        if (obl && !C.sinObligado && !/^n\s*\/?\s*a$/i.test(String(obl).trim()) && (!hasAll(FB, obl) || !/Obligado solidario|\bAval\b/i.test(FB))) falta.push(`el obligado solidario (${obl})`);
+        if (falta.length) disc("Media", "Bloque de firmas del Anexo de Datos Generales incompleto", `${C.firmasADG.ubic}: falta ${falta.join(", ")}.`, "Deben aparecer la acreditada, la fecha de firma y el nombre del obligado solidario.", "El bloque de firmas tiene que identificar a quienes firman.");
+      }
+
+      // 7) Anexo D: investigaci\u00f3n + disposici\u00f3n = Comisi\u00f3n Apertura del bloque "Cotizador s/IVA" (4% a 16 meses, 3% a 14)
+      const ap = Q.sinIVA?.apertura;
+      if (C.anexoD?.pInv != null && C.anexoD?.pDisp != null && ap?.v != null) {
+        const s = r2(C.anexoD.pInv + C.anexoD.pDisp), apP = Math.round(ap.v * 10000) / 100;
+        ver(`% investigaci\u00f3n + % disposici\u00f3n del Anexo D = Comisi\u00f3n Apertura del bloque 'Cotizador s/IVA' (${ap.ubic})`, s, apP, "Regla acordada");
+        if (Math.abs(s - apP) > 0.005) disc("Media", "Comisi\u00f3n de apertura del Anexo D vs. cotizador", `${C.anexoD.ubic}: ${C.anexoD.pInv}% + ${C.anexoD.pDisp}% = ${s}%.`, `Cotizador, Comisi\u00f3n Apertura s/IVA (${ap.ubic}): ${apP}%.`, "La suma de investigaci\u00f3n y disposici\u00f3n debe ser la comisi\u00f3n de apertura del cotizador (4% a 16 meses o 3% a 14).");
+        out.apertura = { s, apP, ubic: ap.ubic };
+      }
+
+      // 8) Anexo F igual a la tabla de amortizaci\u00f3n (Excel)
+      const rF = C.rowsF || [], rT = T.rows || [];
+      if (rF.length && rT.length) {
+        const dif = [];
+        if (rF.length !== rT.length) dif.push(`el Anexo F tiene ${rF.length} pagos y la TA ${rT.length}`);
+        const cols = [["fecha", "fecha"], ["cap", "capital"], ["int", "intereses"], ["iva", "IVA"], ["com", "comisi\u00f3n SDGC"], ["ivacom", "IVA de la comisi\u00f3n"], ["pago", "pago"], ["saldo", "saldo"]];
+        rF.forEach((a, i) => {
+          const b = rT.find(r => r.n === a.n) || rT[i]; if (!b) return;
+          cols.forEach(([k, lab]) => { const va = a[k], vb = b[k]; if (va == null || vb == null || (typeof va === "number" && !isFinite(va)) || (typeof vb === "number" && !isFinite(vb))) return; const differs = k === "fecha" ? va !== vb : Math.abs(va - vb) >= 0.005; if (differs) dif.push(`pago ${a.n}, ${lab}: Anexo F ${k === "fecha" ? fmtDate(va) : fmtMoney(va)} / TA ${k === "fecha" ? fmtDate(vb) : fmtMoney(vb)}`); });
+        });
+        if (dif.length) disc("Alta", "Anexo F distinto a la tabla de amortizaci\u00f3n", `Contrato, Anexo F: ${dif.slice(0, 6).join("; ")}${dif.length > 6 ? `; y ${dif.length - 6} diferencias m\u00e1s` : ""}.`, "Tabla de amortizaci\u00f3n (Excel).", "El calendario del Anexo F debe ser id\u00e9ntico al de la TA.");
+      }
+
+      // 9) Total de la TA (columna Pago, \u00faltima fila) = abono + inter\u00e9s + IVA + comisi\u00f3n SGDC + IVA de la comisi\u00f3n
+      const taTot = get("ta", "total");
+      if (rT.length && taTot?.v != null) {
+        const comp = r2(rT.reduce((s, r) => s + (r.cap || 0) + (r.int || 0) + (r.iva || 0) + (r.com || 0) + (r.ivacom || 0), 0));
+        ver("Total de la TA (columna Pago, \u00faltima fila) = abono + inter\u00e9s + IVA + comisi\u00f3n SGDC + IVA de la comisi\u00f3n", taTot.v, comp, "Regla acordada");
+        if (Math.abs(taTot.v - comp) >= 1) disc("Alta", "Monto total a pagar de la tabla de amortizaci\u00f3n", `TA, ${taTot.ubic}: ${fmtMoney(taTot.v)}.`, `Suma de abono, inter\u00e9s, IVA, comisi\u00f3n SGDC e IVA de la comisi\u00f3n: ${fmtMoney(comp)}.`, "El monto total a pagar debe ser la suma de esas columnas.");
+        out.taTotal = taTot.v; out.taComp = comp;
+      }
+
+      // 10) Domiciliaciones: textos fijos, banco y CLABE del Anexo A, firma y monto
+      const aaCl = (C.clabes || []).filter(c => /Anexo A/i.test(c.uso));
+      const firmante = esPF ? acred : repr;
+      const pagoTA = get("ta", "pagoMensual"), pagoCot = get("cotizador", "pagoMensual"), pagoMin = get("convenio", "pagoMinimo");
+      const fijo = "Texto fijo del formato de domiciliaci\u00f3n.";
+      (C.domis || []).forEach(d => {
+        const u = d.ubic;
+        if (d.titulo && !/^Cr[\u00e9e]dito Anticipa Finsus$/.test(d.titulo.trim())) disc("Media", "T\u00edtulo de la domiciliaci\u00f3n", `${u}: '${d.titulo.trim()}'.`, "Debe decir 'Cr\u00e9dito Anticipa Finsus', con esas may\u00fasculas y min\u00fasculas.", fijo);
+        if (d.periodicidad != null && d.periodicidad.trim() !== "MENSUAL") disc("Media", "Periodicidad del pago en la domiciliaci\u00f3n", `${u}: '${d.periodicidad.trim()}'.`, "Debe decir 'MENSUAL'.", fijo);
+        if (d.dia != null && d.dia.trim().replace(/\s+/g, " ") !== "DIA 30 (TREINTA) DE CADA MES") disc("Media", "D\u00eda de pago en la domiciliaci\u00f3n", `${u}: '${d.dia.trim()}'.`, "Debe decir 'DIA 30 (TREINTA) DE CADA MES'.", fijo);
+        if (d.clabe && aaCl.length) {
+          const m = aaCl.find(c => c.clabe === d.clabe);
+          const nb = s => norm(String(s || "").replace(/\d{10,}/g, ""));
+          if (!m) disc("Media", "CLABE de la domiciliaci\u00f3n que no est\u00e1 en el Anexo A", `${u}: ${d.banco || ""} ${d.clabe}.`, `Contrato, Anexo A: ${aaCl.map(c => (c.banco || "") + " " + c.clabe).join(" | ")}.`, "El banco y la CLABE de cada domiciliaci\u00f3n deben coincidir con el Anexo A del contrato.");
+          else if (d.banco && m.banco && !nb(m.banco).includes(nb(d.banco)) && !nb(d.banco).includes(nb(m.banco))) disc("Media", "Banco de la domiciliaci\u00f3n distinto al del Anexo A", `${u}: '${d.banco}'.`, `Contrato, Anexo A: '${m.banco}' (misma CLABE).`, "El banco y la CLABE de cada domiciliaci\u00f3n deben coincidir con el Anexo A del contrato.");
+        }
+        if (firmante) {
+          const why = "En la domiciliaci\u00f3n debe estar la firma del representante legal, o de la acreditada si es persona f\u00edsica.";
+          if (!d.autoriza) disc("Media", "Firma de la domiciliaci\u00f3n", `${u}: no se encontr\u00f3 qui\u00e9n autoriza.`, `Debe firmar ${esPF ? "la acreditada" : "el representante legal"}: ${firmante}.`, why);
+          else if (norm(d.autoriza) !== norm(firmante)) disc("Media", "Firma de la domiciliaci\u00f3n", `${u}: 'Autoriza: ${d.autoriza}'.`, `Debe firmar ${esPF ? "la acreditada" : "el representante legal"}: ${firmante}.`, why);
+        }
+      });
+      // monto del cargo mensual: contra la TA y el cotizador (el convenio se revisa en la regla 11); un hallazgo por fuente
+      [[pagoTA, "Tabla de amortizaci\u00f3n"], [pagoCot, "Cotizador"]].forEach(([v, lab]) => {
+        if (v?.v == null) return;
+        const malos = (C.domis || []).filter(d => d.monto != null && Math.abs(d.monto - v.v) >= 1);
+        if (malos.length) disc("Alta", "Monto de la domiciliaci\u00f3n", malos.map(d => `${d.ubic}: ${fmtMoney(d.monto)}`).join("; ") + ".", `${lab} (${v.ubic}): ${fmtMoney(v.v)}.`, "El cargo mensual debe coincidir con la TA, el cotizador y el convenio (puede variar por centavos).");
+      });
+
+      // 11) Anexo B del convenio: pago mensual m\u00ednimo garantizado = pago de la TA y del cotizador (puede variar por centavos)
+      if (pagoMin?.v != null) [[pagoTA, "de la tabla de amortizaci\u00f3n", "Tabla de amortizaci\u00f3n"], [pagoCot, "del cotizador", "Cotizador"]].forEach(([v, de, lab]) => {
+        if (v?.v == null) return;
+        ver(`Pago mensual m\u00ednimo garantizado del convenio = pago ${de} (${v.ubic})`, pagoMin.v, v.v, "Regla acordada");
+        if (Math.abs(pagoMin.v - v.v) >= 1) disc("Alta", "Pago mensual m\u00ednimo garantizado del convenio", `Convenio, ${pagoMin.ubic}: ${fmtMoney(pagoMin.v)}.`, `${lab} (${v.ubic}): ${fmtMoney(v.v)}.`, "Debe coincidir con el pago de la TA y del cotizador (puede variar por centavos).");
+      });
+      out.pagoMinimo = pagoMin?.v ?? null; out.pagoTA = pagoTA?.v ?? null; out.pagoCot = pagoCot?.v ?? null;
+      return out;
+    })();
     // discrepancias de campos no cubiertos
     const PRIO = { "Montos y Tasas": "Alta", Personas: "Alta", Fechas: "Media", Domicilios: "Media", Identificadores: "Media", Sucursales: "Media" };
     Object.entries(fieldStatus).forEach(([key, s]) => {
@@ -1365,7 +1524,7 @@
     });
     const rank = { Alta: 0, Media: 1, Baja: 2 }; report.discrepancias.sort((a, b) => rank[a.prio] - rank[b.prio]);
 
-    report.excel = { sinIVA: Q.sinIVA || null, calendario: rows, calSrc: rowsSrc, cotInt: Q.intRows || [], tasa, firma, monto, anexoD: C.anexoD || null, sumaPrincipal: sp ?? null, montoPagareConv: CV.montoPagare?.v ?? null, totalContrato: get("contrato", "total")?.v ?? null, totalCot: get("cotizador", "total")?.v ?? null, neto: Q.neto ?? null, mult: Q.mult ?? null, sdgcRate: Q.sdgcRate ?? null, base: (Q.plazoBase || 0) + (Q.soloInteres || 0) || null, ret: get("convenio", "retencion")?.v ?? get("cotizador", "retencion")?.v ?? null, tasaMor: get("contrato", "tasaMor")?.v ?? null, ventasMin: (K.ventasAnuales && isFinite(K.ventasAnuales.min) && K.ventasAnuales.min > 0) ? K.ventasAnuales : null, pf };
+    report.excel = { ...NRX, sinIVA: Q.sinIVA || null, calendario: rows, calSrc: rowsSrc, cotInt: Q.intRows || [], tasa, firma, monto, anexoD: C.anexoD || null, sumaPrincipal: sp ?? null, montoPagareConv: CV.montoPagare?.v ?? null, totalContrato: get("contrato", "total")?.v ?? null, totalCot: get("cotizador", "total")?.v ?? null, neto: Q.neto ?? null, mult: Q.mult ?? null, sdgcRate: Q.sdgcRate ?? null, base: (Q.plazoBase || 0) + (Q.soloInteres || 0) || null, ret: get("convenio", "retencion")?.v ?? get("cotizador", "retencion")?.v ?? null, tasaMor: get("contrato", "tasaMor")?.v ?? null, ventasMin: (K.ventasAnuales && isFinite(K.ventasAnuales.min) && K.ventasAnuales.min > 0) ? K.ventasAnuales : null, pf };
     // encabezado
     const razon = get("contrato", "razon")?.v || get("pagare", "razon")?.v || get("kyc", "razon")?.v || get("cotizador", "razon")?.v || "Expediente";
     const idexp = get("cotizador", "idExpediente")?.v;
