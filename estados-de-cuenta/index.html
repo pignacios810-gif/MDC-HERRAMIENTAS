@@ -160,7 +160,7 @@ details>summary{cursor:pointer;font-weight:600;font-size:.88rem;color:var(--acce
 
 <div class="page">
   <header>
-    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL</div>
+    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 01/12/2026, 13:33</div>
     <div style="display:flex;align-items:flex-start;gap:12px;justify-content:space-between;flex-wrap:wrap;margin-top:6px">
       <h1 style="flex:1 1 auto">Extractor de Estados de Cuenta</h1>
       <button type="button" id="collapseAllBtn" title="Minimizar o expandir todos los pasos" aria-label="Minimizar o expandir todos los pasos">⇅ Minimizar todo</button>
@@ -668,7 +668,7 @@ const SANTANDER={id:'santander',name:'Santander',
     const t1raw=firstText(pdf,1);const t1=t1raw.replace(/[-]/g,c=>SANT_MAP[c]||c);
     const mp=t1.match(/PERIODO DEL (\d{2})-([A-Z]{3})-(\d{4}) AL (\d{2})-([A-Z]{3})-(\d{4})/);if(mp)o.period={y:+mp[6],m:MESES_3.indexOf(mp[5]),txt:mp[0]};
     const mc=t1.match(/CODIGO DE CLIENTE NO\.\s*(\d+)/);if(mc)o.cliente=mc[1];
-    // CLABE: aparece en la primera página como "CUENTA CLABE: 014XXXXXXXXXXXXXXX" en el bloque "Cuenta de cheques" / "Cuenta de ahorro"
+    // CLABE: aparece en la primera página como "CUENTA CLABE: 014180655055665201" en el bloque "Cuenta de cheques" / "Cuenta de ahorro"
     const mcl=t1.match(/CUENTA CLABE:\s*(\d{15,20})/i);if(mcl)acct.clabe=mcl[1];
     // Nombre del producto si está en la primera página (CUENTA SANTANDER PYME, CUENTA EJE, CUENTA UNIVERSITARIA, etc.)
     const mnm=t1.match(/\b(CUENTA SANTANDER\s*(?:PYME|PLUS|EJE|UNIVERSITARIA|BASICA|NEGOCIOS|EMPRESARIAL|LIGHT)?|CUENTA ADVANCE|CUENTA MULTIPLE)\s+(\d{2}-\d{8}-\d)/i);
