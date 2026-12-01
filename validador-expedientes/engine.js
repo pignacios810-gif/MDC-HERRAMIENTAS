@@ -1418,10 +1418,19 @@
         if (!one(k) || get(k, "domCalle")?.v) return; // si el documento trae el domicilio, ya se compara campo por campo
         if (addrIn(adgPM, txtOf(k)) === false) disc("Media", `Domicilio fiscal y operativo no incluido en ${art}`, `Contrato, ${adgPM.ubic}: ${addrText(adgPM)}.`, `${lab}: no aparece ese domicilio.`, "Los domicilios del Anexo de Datos Generales deben venir en el pagar\u00e9 y en el convenio de adhesi\u00f3n.");
       });
+      // En estos contratos el aval del pagar\u00e9 es el obligado solidario del Anexo de Datos Generales (lo confirm\u00f3 Paulino el 01/12/2026)
       const avC = get("contrato", "avalCalle");
       if (avC?.v && !C.sinObligado && one("pagare")) {
         const a = { calle: avC.v, cp: cpOf(get("contrato", "avalCP")?.v) }, pgAv = get("pagare", "avalCalle");
-        if (addrIn(a, txtOf("pagare")) === false) disc("Media", "Domicilio del obligado solidario no incluido en el pagar\u00e9", `Contrato, ${avC.ubic}: ${addrText(a)}.`, pgAv?.v ? `Pagar\u00e9, ${pgAv.ubic}: ${pgAv.v}.` : "Pagar\u00e9: no aparece ese domicilio.", "El domicilio del obligado solidario del Anexo de Datos Generales debe coincidir con el del pagar\u00e9.");
+        if (addrIn(a, txtOf("pagare")) === false) {
+          // qu\u00e9 palabras de la calle (y el C.P.) no aparecen en el rengl\u00f3n del aval del pagar\u00e9; si el pagar\u00e9 no trae ese rengl\u00f3n, falta todo el domicilio
+          const T = " " + norm(pgAv?.v || "") + " ";
+          const faltan = !pgAv?.v ? [] : String(avC.v).split(/\s+/).filter(w => { const n = norm(w); return n && !n.includes(" ") && !STOPW.has(n) && (n.length > 1 || /^\d$/.test(n)) && n !== a.cp && !T.includes(" " + n + " "); }).map(w => "'" + w.replace(/[,.;:]+$/, "") + "'");
+          if (pgAv?.v && a.cp && !T.includes(a.cp)) faltan.push("el C.P. " + a.cp);
+          disc("Media", pgAv?.v ? "Domicilio del aval (obligado solidario) distinto en el pagar\u00e9" : "Domicilio del aval (obligado solidario) no incluido en el pagar\u00e9",
+            `Contrato, ${avC.ubic}: ${addrText(a)}.`, pgAv?.v ? `Pagar\u00e9, ${pgAv.ubic}: ${pgAv.v}.` : "Pagar\u00e9: no aparece ese domicilio.",
+            "El aval del pagar\u00e9 es el obligado solidario del Anexo de Datos Generales, as\u00ed que su domicilio debe ser el mismo." + (faltan.length ? ` En el pagar\u00e9 no aparece: ${faltan.join(", ")}.` : ""));
+        }
       }
 
       // 4) Anexo A: la ubicaci\u00f3n debe coincidir con el domicilio operativo del Anexo de Datos Generales
