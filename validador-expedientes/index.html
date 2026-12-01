@@ -132,7 +132,7 @@ details.exp>summary .grow{flex:1 1 260px;min-width:0}
 
 <div class="wrap">
   <header>
-    <span class="eyebrow">Finsus · Anticipa · Mesa de Control · versión del 01/12/2026, 13:05</span>
+    <span class="eyebrow">Finsus · Anticipa · Mesa de Control · versión del 01/12/2026, 13:30</span>
     <h1>Validador de Expedientes</h1>
     <div class="lede-row">
       <p class="lede">Sube los documentos del expediente (contrato, pagaré, convenio, KYC, cotizador y tabla de amortización). Cada expediente pasa por el cruce completo: datos generales, fechas, montos, cuentas CLABE, firmantes y campos variables. El resultado sale con semáforo y Excel.</p>
@@ -491,7 +491,7 @@ function splitVersions(g) {
   // si en el mismo lote vienen dos archivos del mismo tipo para un expediente, el más reciente es la versión nueva
   g.prevDocs = [];
   for (const k of MAINK) {
-    const list = g.docs.filter(d => d.kind === k); if (list.length < 2) continue;
+    const list = g.docs.filter(d => d.kind === k && d.rol !== "obligado"); if (list.length < 2) continue;
     list.sort((a, b) => (a.mtime - b.mtime) || (a.order - b.order));
     const old = list.slice(0, -1); g.prevDocs.push(...old); g.docs = g.docs.filter(d => !old.includes(d));
   }
@@ -502,7 +502,7 @@ function expKeys(docs) {
   const ks = []; docs.forEach(d => { const k = CruceEngine.docKeys(d); if (k.credito) ks.push("cred:" + k.credito); if (k.id) ks.push("id:" + k.id); });
   return [...new Set(ks)];
 }
-const snapOf = docs => docs.filter(d => d.snap && MAINK.includes(d.kind)).map(d => ({ kind: d.kind, ...d.snap }));
+const snapOf = docs => docs.filter(d => d.snap && MAINK.includes(d.kind) && d.rol !== "obligado").map(d => ({ kind: d.kind, ...d.snap }));
 async function versionGroup(g) {
   if (g.example || g.failed || !g.report) return false;
   try {
@@ -553,7 +553,7 @@ function crossGroup(g) {
 
 /* ---------- vista ---------- */
 const counts = r => { const c = { Alta: 0, Media: 0, Baja: 0 }; (r.discrepancias || []).forEach(d => c[d.prio]++); return c; };
-const kindsOf = g => g.example ? ["contrato", "pagare", "convenio", "kyc", "ta", "cotizador"] : g.docs.map(d => d.kind);
+const kindsOf = g => g.example ? ["contrato", "pagare", "convenio", "kyc", "ta", "cotizador"] : g.docs.filter(d => d.rol !== "obligado").map(d => d.kind);
 function render() {
   const real = GROUPS.filter(g => !g.example);
   $("#exNote").hidden = !!real.length;
@@ -576,7 +576,7 @@ function detailHtml(g, i) {
   const ver = (r.verificaciones || []).map(v => { const dif = Math.round((v.a - v.b) * 100) / 100; const st = Math.abs(dif) < 0.005 ? '<span class="ok">Cuadra</span>' : Math.abs(dif) < 1 ? '<span class="rd">Redondeo</span>' : '<span class="no">No cuadra</span>'; return `<tr><td>${esc(v.desc)}</td><td class="num">${fmt$(v.a)}</td><td class="num">${fmt$(v.b)}</td><td class="num">${fmt$(dif)}</td><td>${st}</td></tr>`; }).join("");
   const cta = (r.cuentas || []).map(a => `<tr><td>${esc(a.uso)}</td><td>${esc(a.banco || "")}</td><td class="mono">${esc(a.clabe)}</td><td class="mono">${esc(a.cuenta || "")}</td><td>${esc(a.obs)}</td></tr>`).join("");
   const others = GROUPS.map((o, j) => ({ o, j })).filter(({ o, j }) => j !== i && !o.example);
-  const files = g.example ? (r.documentos || []).map(d => `<tr><td>${esc(d.nombre)}</td><td>${esc(d.tipo)}</td><td></td><td></td></tr>`).join("") : g.docs.map((d, k) => `<tr><td>${esc(d.name)}</td><td>${esc(LAB[d.kind] || "No reconocido")}</td><td class="small">${esc(d.quality || "")}</td><td><label class="small" style="display:flex;gap:6px;align-items:center">Mover a <select class="move" id="mv-${esc(g.id)}-${k}" data-g="${i}" data-d="${k}"><option value="">—</option>${others.map(({ o, j }) => `<option value="${j}">${esc(String(o.report.expediente).slice(0, 60))}</option>`).join("")}<option value="new">Expediente nuevo</option></select></label></td></tr>`).join("");
+  const files = g.example ? (r.documentos || []).map(d => `<tr><td>${esc(d.nombre)}</td><td>${esc(d.tipo)}</td><td></td><td></td></tr>`).join("") : g.docs.map((d, k) => `<tr><td>${esc(d.name)}</td><td>${esc((LAB[d.kind] || "No reconocido") + (d.rol === "obligado" ? " del obligado solidario" : ""))}</td><td class="small">${esc(d.quality || "")}</td><td><label class="small" style="display:flex;gap:6px;align-items:center">Mover a <select class="move" id="mv-${esc(g.id)}-${k}" data-g="${i}" data-d="${k}"><option value="">—</option>${others.map(({ o, j }) => `<option value="${j}">${esc(String(o.report.expediente).slice(0, 60))}</option>`).join("")}<option value="new">Expediente nuevo</option></select></label></td></tr>`).join("");
   return `<details class="exp" id="exp-${i}"><summary><span class="grow"><span class="exp-name">${esc(r.expediente)}</span>${g.example ? ' <span class="ex-tag">Ejemplo</span>' : ""}</span><span class="pill p-alta">${c.Alta} alta</span><span class="pill p-media">${c.Media} media</span><span class="pill p-baja">${c.Baja} baja</span><span class="pill p-unk">${(r.dudas || []).length} dudas</span></summary>
   <div class="exp-body">
     ${r.validacion && !g.example ? `<div class="vcard ${r.validacion.nivel}"><span class="ic" aria-hidden="true">✓</span><div><b>${esc(r.validacion.titulo)}</b><span>${esc(r.validacion.detalle)}</span></div></div>` : ""}
@@ -602,7 +602,7 @@ document.addEventListener("click", e => { const b = e.target.closest(".xl"); if 
 $("#details").addEventListener("change", e => {
   const s = e.target.closest(".move"); if (!s || !s.value) return;
   const gi = +s.dataset.g, di = +s.dataset.d; const src = GROUPS[gi]; const doc = src.docs[di];
-  src.docs.splice(di, 1);
+  src.docs.splice(di, 1); delete doc.rol; delete doc.unido;
   let dst; if (s.value === "new") { dst = { id: "g" + Date.now(), docs: [] }; GROUPS.push(dst); } else dst = GROUPS[+s.value];
   dst.docs.push(doc); crossGroup(dst);
   if (src.docs.length) crossGroup(src); else GROUPS.splice(gi, 1);

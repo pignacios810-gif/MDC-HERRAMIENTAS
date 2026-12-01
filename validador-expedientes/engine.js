@@ -314,7 +314,7 @@
       F(f, "telefono", b(/N[\u00fau]mero de tel[\u00e9e]fono/i, R4), u("ref. 4"));
       F(f, "emailCliente", b(/^Correo electr[\u00f3o]nico:?$/i, R4), u("ref. 4"));
       // Obligado solidario (referencia 5): nombre y domicilio, para compararlos con el aval del pagar\u00e9 (01/12/2026)
-      { const R5 = /Referencia 5\./; if (R5.test(pageFlat(dgf))) { F(f, "obligado", b(/5\.1 Nombre completo/, R5), u("ref. 5.1")); F(f, "avalCalle", b(/Calle y n[\u00fau]mero/, R5), u("ref. 5")); F(f, "avalCP", b(/C[\u00f3o]digo Postal/, R5), u("ref. 5")); } }
+      { const R5 = /Referencia 5\./; if (R5.test(pageFlat(dgf))) { F(f, "obligado", b(/5\.1 Nombre completo/, R5), u("ref. 5.1")); F(f, "rfcObligado", b(/5\.1\.2 RFC/, R5), u("ref. 5.1.2")); F(f, "curpObligado", b(/^CURP:?$/i, R5), u("ref. 5.1")); F(f, "avalCalle", b(/Calle y n[\u00fau]mero/, R5), u("ref. 5")); F(f, "avalCP", b(/C[\u00f3o]digo Postal/, R5), u("ref. 5")); } }
       const part = addrBlock(dgf, /^Domicilio Particular/i), fis = addrBlock(dgf, /^Domicilio Fiscal/i), ope = addrBlock(dgf, /^Domicilio Operativo/i);
       const fisLabel = (pageFlat(dgf).match(/Domicilio Fiscal( y operativo)?/i) || [])[0] || "Domicilio Fiscal";
       x.domPF = [];
@@ -871,12 +871,14 @@
   }
 
   /* ============ cruce ============ */
-  E.cross = function (docs, opts = {}) {
+  E.cross = function (docsAll, opts = {}) {
+    const docsObl = (docsAll || []).filter(d => d.rol === "obligado"), docs = (docsAll || []).filter(d => d.rol !== "obligado");
     const report = { resumen: [], discrepancias: [], dudas: [], verificaciones: [], cuentas: [], documentos: [], faltantes: [], ventas: [] };
     const byKind = k => docs.filter(d => d.kind === k);
     const one = k => byKind(k)[0];
     const LAB = { contrato: "Contrato", pagare: "Pagar\u00e9", convenio: "Convenio de adhesi\u00f3n", kyc: "KYC", ta: "Tabla de amortizaci\u00f3n (Excel)", cotizador: "Cotizador (Excel)", csf: "Constancia de Situaci\u00f3n Fiscal", captura: "Captura del sistema (Datos Captura)", otro: "No reconocido", excel: "Excel no reconocido" };
-    docs.forEach(d => { d.label = LAB[d.kind] || d.kind; report.documentos.push({ nombre: d.name, tipo: d.label, paginas: d.pages ? d.pages.length + " pp." : (d.wb ? d.wb.SheetNames.length + " hojas" : ""), calidad: d.quality || "" }); });
+    docsObl.forEach(d => { d.label = (LAB[d.kind] || "Documento") + " del obligado solidario"; });
+    [...docs, ...docsObl].forEach(d => { if (!d.rol) d.label = LAB[d.kind] || d.kind; report.documentos.push({ nombre: d.name, tipo: d.label, paginas: d.pages ? d.pages.length + " pp." : (d.wb ? d.wb.SheetNames.length + " hojas" : ""), calidad: d.quality || "" }); });
     const EXPECT = [["contrato", "Contrato de apertura de cr\u00e9dito"], ["pagare", "Pagar\u00e9"], ["convenio", "Convenio de adhesi\u00f3n al fideicomiso"], ["kyc", "KYC"], ["ta", "Tabla de amortizaci\u00f3n"], ["cotizador", "Cotizador"], ["csf", "Constancia de Situaci\u00f3n Fiscal"]];
     EXPECT.forEach(([k, n]) => { if (!one(k)) report.faltantes.push(n); });
     report.faltantes.push("INE del representante y obligado solidario", "Acta constitutiva y poder", "Comprobante de domicilio", "Car\u00e1tulas o estados de cuenta de las cuentas listadas");
@@ -1549,6 +1551,19 @@
         duda(s.entries.map(e => e.doc).join(" / "), s.entries.map(e => e.ubic).join("; "), s.entries.map(e => `${e.doc}: ${display(s.type, e.v)}`).join(" \u00b7 "), "Uno de los valores sali\u00f3 de OCR o de texto da\u00f1ado y no coincide.", `Confirma ${s.label.toLowerCase()} contra el original.`);
       }
     });
+    // Documentos del obligado solidario (aval) que vinieron en el lote: se identificaron por su RFC, CURP o nombre y se comparan contra la referencia 5
+    docsObl.forEach(d => {
+      const f2 = d.ex?.fields || {}, cual = d.kind === "csf" ? "constancia fiscal" : "KYC";
+      [["RFC", "rfc", "rfcObligado"], ["CURP", "curp", "curpObligado"]].forEach(([n, k1, k2]) => {
+        const a = f2[k1], b = get("contrato", k2); if (!a?.v || !b?.v) return;
+        const A = squash(a.v).toUpperCase(), B = squash(b.v).toUpperCase(); if (A === B) return;
+        const dif = A.length === B.length ? [...A].filter((ch, i) => ch !== B[i]).length : 99;
+        if (a.ocr && dif <= 2) duda(d.label, a.ubic, `${n} le\u00eddo con OCR: ${a.v}; en el contrato (${b.ubic}): ${b.v}.`, "Puede ser un error de lectura del escaneo.", `\u00bfEl ${n} del obligado solidario es ${b.v}?`);
+        else disc("Media", `${n} del obligado solidario distinto en su ${cual}`, `${d.label}, ${a.ubic}: ${a.v}.`, `Contrato, ${b.ubic}: ${b.v}.`, `El ${cual} del obligado solidario debe traer los mismos datos que el Anexo de Datos Generales.`);
+      });
+      report.resumen.push({ cat: "Personas", campo: "Documentos del obligado solidario", valor: d.name, doc: d.label, ubic: "", st: "S\u00ed", obs: "Se identific\u00f3 por su RFC, CURP o nombre. No se cruza como si fuera de la acreditada." });
+    });
+    docs.filter(d => d.unido).forEach(d => duda(d.label || "Archivo", d.name, "No trae n\u00famero de cr\u00e9dito, n\u00famero de expediente, RFC ni nombre del cliente que lo ligue a este expediente (o no se pudieron leer).", "Se agreg\u00f3 a este expediente porque es el \u00fanico del lote.", "\u00bfEste archivo es de este expediente?"));
     const rank = { Alta: 0, Media: 1, Baja: 2 }; report.discrepancias.sort((a, b) => rank[a.prio] - rank[b.prio]);
 
     report.excel = { ...NRX, sinIVA: Q.sinIVA || null, calendario: rows, calSrc: rowsSrc, cotInt: Q.intRows || [], tasa, firma, monto, anexoD: C.anexoD || null, sumaPrincipal: sp ?? null, montoPagareConv: CV.montoPagare?.v ?? null, totalContrato: get("contrato", "total")?.v ?? null, totalCot: get("cotizador", "total")?.v ?? null, neto: Q.neto ?? null, mult: Q.mult ?? null, sdgcRate: Q.sdgcRate ?? null, base: (Q.plazoBase || 0) + (Q.soloInteres || 0) || null, ret: get("convenio", "retencion")?.v ?? get("cotizador", "retencion")?.v ?? null, tasaMor: get("contrato", "tasaMor")?.v ?? null, ventasMin: (K.ventasAnuales && isFinite(K.ventasAnuales.min) && K.ventasAnuales.min > 0) ? K.ventasAnuales : null, pf };
@@ -1603,7 +1618,9 @@
     const base = String(doc.name || "").replace(/^[0-9a-f]{8}-/i, "");
     const id = (base.match(/(?:^|[^\d])(\d{5})(?:[^\d]|$)/) || [])[1] || (f.idExpediente?.v ? String(f.idExpediente.v) : null);
     const nm = [f.razon?.v, ...((f.razon?.more) || []).map(m => m.v)].filter(Boolean).map(v => regimen(v).split(" ").filter(w => w.length > 1).sort().join(" ")).filter(Boolean);
-    return { credito: f.credito?.v ? squash(f.credito.v) : null, id, rfc: f.rfc?.v ? squash(f.rfc.v).toUpperCase() : null, names: [...new Set(nm)], texto: x.texto ? norm(x.texto) : null };
+    const up = v => v ? squash(v).toUpperCase() : null;
+    const obl = { rfc: up(f.rfcObligado?.v), curp: up(f.curpObligado?.v), names: [f.obligado?.v].filter(Boolean).map(v => regimen(v).split(" ").filter(w => w.length > 1).sort().join(" ")).filter(Boolean) };
+    return { credito: f.credito?.v ? squash(f.credito.v) : null, id, rfc: up(f.rfc?.v), curp: up(f.curp?.v), names: [...new Set(nm)], texto: x.texto ? norm(x.texto) : null, obl };
   };
   E.groupDocs = function (docs) {
     const n = docs.length, par = docs.map((_, i) => i);
@@ -1618,7 +1635,33 @@
       if (t && other.names.some(nm => nm.split(" ").filter(w => w.length > 2).every(w => t.includes(w)))) join(i, j);
     }
     const groups = {}; docs.forEach((d, i) => { const r = find(i); (groups[r] = groups[r] || []).push(d); });
-    return Object.values(groups);
+    // Grupos sueltos (sin contrato, pagar\u00e9 ni convenio), 01/12/2026:
+    // 1) si su RFC, CURP o nombre es el del obligado solidario (aval) de un solo expediente, van a ese expediente como documentos del obligado;
+    // 2) si en el lote hay un solo expediente y nada en el archivo lo contradice (cr\u00e9dito, n\u00famero de expediente, RFC o nombre distintos), van a \u00e9l.
+    docs.forEach(d => { delete d.rol; delete d.unido; });
+    const all = Object.values(groups), kOf = d => K[docs.indexOf(d)];
+    const isMain = g => g.some(d => ["contrato", "pagare", "convenio"].includes(d.kind));
+    const near = (a, b) => { if (!a || !b) return false; if (a === b) return true; if (a.length !== b.length) return false; let c = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) c++; return c <= 1; };
+    const mains = all.filter(isMain), keep = [];
+    const datosDe = g => { const o = { cred: new Set(), id: new Set(), rfc: new Set(), names: [], oRfc: new Set(), oCurp: new Set(), oNames: [] };
+      g.forEach(d => { const k = kOf(d); if (k.credito) o.cred.add(k.credito); if (k.id) o.id.add(k.id); if (k.rfc) o.rfc.add(k.rfc); o.names.push(...k.names);
+        if (k.obl.rfc) o.oRfc.add(k.obl.rfc); if (k.obl.curp) o.oCurp.add(k.obl.curp); o.oNames.push(...k.obl.names); }); return o; };
+    const esAcreditado = (k, o) => !!k.rfc && [...o.rfc].some(r => near(r, k.rfc));
+    const tiene = (t, nm) => nm.split(" ").filter(w => w.length > 2).every(w => t.includes(w));
+    // por texto (KYC le\u00eddo con OCR): trae el nombre del obligado y no el de la acreditada
+    const esObligado = (k, o) => (k.rfc && [...o.oRfc].some(r => near(r, k.rfc))) || (k.curp && o.oCurp.has(k.curp)) || k.names.some(n => o.oNames.some(m => n === m || jac(n, m) >= 0.75))
+      || (!!k.texto && o.oNames.some(m => tiene(k.texto, m)) && !o.names.some(m => tiene(k.texto, m)));
+    for (const g of all.filter(g => !isMain(g))) {
+      const dest = mains.filter(m => { const o = datosDe(m); return g.some(d => esObligado(kOf(d), o)) && !g.some(d => esAcreditado(kOf(d), o)); });
+      if (dest.length === 1) { const o = datosDe(dest[0]); g.forEach(d => { if (esObligado(kOf(d), o)) d.rol = "obligado"; else d.unido = true; dest[0].push(d); }); continue; }
+      if (mains.length === 1) {
+        const o = datosDe(mains[0]);
+        const choca = g.some(d => { const k = kOf(d); return (k.credito && o.cred.size && !o.cred.has(k.credito)) || (k.id && o.id.size && !o.id.has(k.id)) || (k.rfc && o.rfc.size && !esAcreditado(k, o)) || (k.names.length && o.names.length && !k.names.some(n => o.names.some(m => n === m || jac(n, m) >= 0.75))); });
+        if (!choca) { g.forEach(d => { d.unido = true; mains[0].push(d); }); continue; }
+      }
+      keep.push(g);
+    }
+    return [...mains, ...keep];
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = E; else root.CruceEngine = E;
