@@ -1418,7 +1418,7 @@
         if (!one(k) || get(k, "domCalle")?.v) return; // si el documento trae el domicilio, ya se compara campo por campo
         if (addrIn(adgPM, txtOf(k)) === false) disc("Media", `Domicilio fiscal y operativo no incluido en ${art}`, `Contrato, ${adgPM.ubic}: ${addrText(adgPM)}.`, `${lab}: no aparece ese domicilio.`, "Los domicilios del Anexo de Datos Generales deben venir en el pagar\u00e9 y en el convenio de adhesi\u00f3n.");
       });
-      // En estos contratos el aval del pagar\u00e9 es el obligado solidario del Anexo de Datos Generales (lo confirm\u00f3 Paulino el 01/12/2026)
+      // En estos contratos el aval del pagar\u00e9 es el obligado solidario del Anexo de Datos Generales (confirmado el 01/12/2026)
       const avC = get("contrato", "avalCalle");
       if (avC?.v && !C.sinObligado && one("pagare")) {
         const a = { calle: avC.v, cp: cpOf(get("contrato", "avalCP")?.v) }, pgAv = get("pagare", "avalCalle");
