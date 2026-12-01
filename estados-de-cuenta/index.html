@@ -1951,6 +1951,95 @@ const INBURSA={id:'inbursa',name:'Banco Inbursa',
 /* ---------- Clip (Cuenta Clip, SOFOMER / Pay-Clip) ---------- */
 const CLIP_MES={ENE:0,FEB:1,MAR:2,ABR:3,MAY:4,JUN:5,JUL:6,AGO:7,SEP:8,SEPT:8,OCT:9,NOV:10,DIC:11,
                 JAN:0,APR:3,AUG:7,DEC:11};
+/* ---------- Clip Reporte Mensual de Transacciones (TPV, totales por día) ----------
+   Formato distinto al "estado de cuenta" Clip. Es el reporte que Clip manda al
+   administrador de la cuenta con el resumen de ventas con tarjeta agrupado por
+   día. Cada fila es un día; no hay transacciones individuales.
+   Cabecera típica:
+     REPORTE MENSUAL DE TRANSACCIONES
+     Tienda <Nombre comercial>          Periodo: Octubre 2026
+     Administrador de la Cuenta
+     <Nombre del administrador> (<email>)
+   Detalle:
+     Fecha de cobro | Transacciones | Monto | Comisión | IVA | Bonificación |
+     Retención de IVA (Online) | Retención de ISR (Online) | Pendientes | Reservas | Neto
+*/
+const CLIP_REP_MES={ENERO:0,FEBRERO:1,MARZO:2,ABRIL:3,MAYO:4,JUNIO:5,JULIO:6,
+                   AGOSTO:7,SEPTIEMBRE:8,OCTUBRE:9,NOVIEMBRE:10,DICIEMBRE:11};
+const CLIP_REP_ROW=/^(\d{4})-(\d{2})-(\d{2})\s+(\d+)\s+\$([\d,.]+)\s+\$([\d,.]+)\s+\$([\d,.]+)\s+(-|\$[\d,.]+)\s+\$([\d,.]+)\s+\$([\d,.]+)\s+\$([\d,.]+)\s+\$([\d,.]+)\s+\$([\d,.]+)$/;
+const CLIP_REPORTE={id:'clip-rep',name:'Clip (reporte TPV)',
+  cols:[['fecha','Fecha de cobro','fecha'],['trans','Transacciones','texto'],
+        ['bruto','Monto (ventas brutas)','importe'],['com','Comisión','importe'],
+        ['iva','IVA','importe'],['boni','Bonificación','importe'],
+        ['retiva','Retención IVA Online','importe'],['retisr','Retención ISR Online','importe'],
+        ['pend','Pendientes','importe'],['resv','Reservas','importe'],
+        ['dep','Neto (depósito)','importe'],['desc','Concepto','texto']],
+  extract:['fecha','trans','bruto','com','iva','dep','desc'],
+  producer:/itext/i,producerName:'iText (reporte Clip TPV)',
+  detect:pdf=>{
+    const t=firstText(pdf,2).replace(/\s+/g,' ');
+    // Marcadores propios de este reporte, no del estado de cuenta Clip normal.
+    const hasReporte=/REPORTE MENSUAL DE TRANSACCIONES/i.test(t);
+    const hasResumenDia=/RESUMEN DE TRANSACCIONES POR D[IÍ]A/i.test(t);
+    const hasAdmin=/Administrador de la Cuenta/i.test(t);
+    return hasReporte && (hasResumenDia || hasAdmin);
+  },
+  parse(pdf){
+    const o={accounts:[],period:null,cliente:''};
+    const acct=newAcct({name:'Clip · Reporte TPV'});o.accounts.push(acct);
+    const t1=firstText(pdf,2).replace(/\s+/g,' ');
+    // Encabezado
+    const mp=t1.match(/Periodo:\s*([A-Za-záéíóú]+)\s+(\d{4})/i);
+    if(mp){const key=mp[1].toUpperCase();const mo=CLIP_REP_MES[key]!=null?CLIP_REP_MES[key]:null;
+      if(mo!=null)o.period={y:+mp[2],m:mo,txt:mp[0]}}
+    const mnr=t1.match(/N[úu]mero de Reporte:\s*([A-Z0-9]+)/i);if(mnr)acct.num=mnr[1];
+    const mmt=t1.match(/Monto Total:\s*\$?([\d,.]+)/i);if(mmt)acct.tdep=amtVal(mmt[1]);
+    // Nombre comercial: lo que va entre el título y "Periodo:", limpiando el bloque
+    // "Número de Reporte: XXX" que pdf.js intercala por estar al mismo renglón.
+    const mcom=t1.match(/REPORTE MENSUAL DE TRANSACCIONES\s+([^]+?)\s+Periodo:/i);
+    let nomCom=mcom?mcom[1].trim():'';
+    nomCom=nomCom.replace(/N[úu]mero de Reporte:\s*[A-Z0-9]+\s*/i,'').trim();
+    // Administrador: "Administrador de la Cuenta <Nombre> (<email>)"
+    const mad=t1.match(/Administrador de la Cuenta\s+([A-ZÁÉÍÓÚÑ][A-Za-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][A-Za-záéíóúñ]+){1,5})\s*(?:\(([^)]+)\))?/);
+    if(mad){o.cliente=mad[1].trim()}
+    acct.name='Clip · Reporte TPV'+(nomCom?' · '+nomCom:'')+(o.cliente?' ('+o.cliente+')':'');
+    // Totales del resumen general
+    const mtr=t1.match(/Transacciones regulares\s+(\d+)\s+\$([\d,.]+)/i);
+    if(mtr){acct.nmov=+mtr[1]}
+    const mcom2=t1.match(/Comisiones regulares\s+\(\$([\d,.]+)\)/i);
+    if(mcom2)acct.tret=amtVal(mcom2[1]);
+    const mneto=t1.match(/Monto neto\s+\$([\d,.]+)/i);
+    if(mneto){acct.sf=amtVal(mneto[1]);if(!acct.tdep)acct.tdep=acct.sf}
+    // Detalle por día
+    for(const pg of pdf.pages){
+      const L=wordLines(pg);
+      for(const l of L){
+        const t=l.text.replace(/\s+/g,' ').trim();
+        const m=t.match(CLIP_REP_ROW);
+        if(!m)continue;
+        const yy=+m[1],mo=+m[2]-1,dd=+m[3];
+        const trans=+m[4];
+        const bruto=amtVal(m[5]), com=amtVal(m[6]), iva=amtVal(m[7]);
+        const boni=m[8]==='-'?null:amtVal(m[8].replace('$',''));
+        const retiva=amtVal(m[9]), retisr=amtVal(m[10]);
+        const pend=amtVal(m[11]), resv=amtVal(m[12]);
+        const neto=amtVal(m[13]);
+        const row={page:pg.n,fecha:`${m[1]}-${m[2]}-${m[3]}`,day:dd,
+                   trans:String(trans),
+                   bruto:bruto,com:com,iva:iva,boni:boni,
+                   retiva:retiva,retisr:retisr,pend:pend,resv:resv,
+                   dep:neto,ret:null,
+                   desc:`Ventas TPV Clip · ${trans} transaccion${trans===1?'':'es'} del día`,
+                   depS:m[13],retS:'',saldo:null,saldoS:'',
+                   dtTxt:ddmmyyyy(dd,mo,yy),dt:new Date(Date.UTC(yy,mo,dd))};
+        acct.rows.push(row);
+        const mw=l.w.find(w=>new RegExp('\\$'+m[13].replace(/[.,]/g,'[.,]')).test(w.s));
+        if(mw) addAmt(acct,mw,'DEPOSITO',pg.n);
+      }
+    }
+    return o;
+  }};
+
 const CLIP={id:'clip',name:'Clip',
   cols:[['fecha','FECHA','fecha'],['desc','CONCEPTO','texto'],['com','COMISIÓN','importe'],['dep','ABONO (Dinero recibido)','importe'],['ret','CARGO (Dinero enviado)','importe']],
   extract:['fecha','desc','dep'],
@@ -2239,7 +2328,7 @@ const HSBC={id:'hsbc',name:'HSBC',
   }
 };
 
-const BANKS=[INBURSA,CLIP,BILLPOCKET,HEYBANCO,BANREGIO,SANTANDER,MIFEL,MULTIVA,BANBAJIO,BBVA,AFIRME,BANAMEX_CORP,BANAMEX,BANORTE,SCOTIABANK,HSBC,MPSALDOS];
+const BANKS=[INBURSA,CLIP_REPORTE,CLIP,BILLPOCKET,HEYBANCO,BANREGIO,SANTANDER,MIFEL,MULTIVA,BANBAJIO,BBVA,AFIRME,BANAMEX_CORP,BANAMEX,BANORTE,SCOTIABANK,HSBC,MPSALDOS];
 function bankCfg(P){
   const cols=P.cols.map(([k,orig,type])=>({key:k,orig,name:orig,extract:P.extract.includes(k),type}));
   // columnas auxiliares para análisis (análisis, no vienen en el estado)
