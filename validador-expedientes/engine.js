@@ -313,6 +313,8 @@
       F(f, "ocupacion", b(/^Ocupaci[\u00f3o]n/i, R4), u("ref. 4"));
       F(f, "telefono", b(/N[\u00fau]mero de tel[\u00e9e]fono/i, R4), u("ref. 4"));
       F(f, "emailCliente", b(/^Correo electr[\u00f3o]nico:?$/i, R4), u("ref. 4"));
+      // Obligado solidario (referencia 5): nombre y domicilio, para compararlos con el aval del pagar\u00e9 (01/12/2026)
+      { const R5 = /Referencia 5\./; if (R5.test(pageFlat(dgf))) { F(f, "obligado", b(/5\.1 Nombre completo/, R5), u("ref. 5.1")); F(f, "avalCalle", b(/Calle y n[\u00fau]mero/, R5), u("ref. 5")); F(f, "avalCP", b(/C[\u00f3o]digo Postal/, R5), u("ref. 5")); } }
       const part = addrBlock(dgf, /^Domicilio Particular/i), fis = addrBlock(dgf, /^Domicilio Fiscal/i), ope = addrBlock(dgf, /^Domicilio Operativo/i);
       const fisLabel = (pageFlat(dgf).match(/Domicilio Fiscal( y operativo)?/i) || [])[0] || "Domicilio Fiscal";
       x.domPF = [];
@@ -430,14 +432,28 @@
     const rows = amortRows(txt); x.rows = rows;
     if (rows.length) { F(f, "primerPago", rows[0].fecha, "Calendario, pago 1"); F(f, "vencimiento", rows[rows.length - 1].fecha, "Calendario, \u00faltimo pago"); F(f, "pagoMensual", modeOf(rows.map(r => r.pago)), "Calendario"); F(f, "numPagos", rows.length, "Calendario"); F(f, "total", r2(rows.reduce((a, r) => a + r.pago, 0)), "Calendario (suma de pagos)"); }
     const lines = doc.pages.flatMap(p => buildLines(p).map(l => ({ ...l, pno: p.no })));
-    const iS = lines.findIndex(l => /^Suscriptor:$/.test(l.text)), iA = lines.findIndex(l => /^Aval:$/.test(l.text));
-    if (iS >= 0) {
-      const buf = []; for (let j = iS + 1; j < lines.length && j < iS + 6; j++) { const tx = lines[j].text; if (/^(Aval:|Este Pagar|\d+$|No\. RECA)/i.test(tx)) break; buf.push(tx); }
-      const full = buf.join(" ").replace(/\s+/g, " ").trim(); const parts = full.split(/\s+y\/o\s+/i).map(t => t.trim()).filter(Boolean);
-      x.domicilios = parts.map(t => ({ texto: t, cp: grab(t, /C\.?\s?P\.?\s*(\d{5})/i), ubic: "Domicilio del suscriptor (p." + lines[iS].pno + ")" }));
-      if (parts.length === 1) { F(f, "domCalle", parts[0], "Domicilio del suscriptor (p." + lines[iS].pno + ")"); F(f, "domCP", x.domicilios[0].cp, "Domicilio del suscriptor (p." + lines[iS].pno + ")"); }
+    // Domicilios del suscriptor y del aval. La etiqueta puede venir como "Suscriptor:", "Suscriptor." o "Suscriptor", y como "Aval:", "Aval", "Aval 1:",
+    // "Domicilio del Aval:" o "Direcci\u00f3n Aval 1"; el domicilio va en el mismo rengl\u00f3n o en los siguientes, hasta el c\u00f3digo postal o la siguiente etiqueta.
+    const RS = /^(?:Domicilio del\s+)?Suscriptor(?:\s*[:.]\s*(.*)|\s*)$/i, RA = /^(?:Domicilio del\s+|Direcci[\u00f3o]n\s+(?:del\s+)?)?Ava(?:les|l)?(?:\s*\d)?(?:\s*[:.]\s*(.*)|\s*)$/i;
+    const CPRE = /\bC\.?\s?P\.?\s*:?\s*(\d{5})(?!\d)/i, dom = {};
+    { let i0 = lines.findIndex(l => /domicilio el ubicado/i.test(l.text)); if (i0 < 0) { const k = lines.findIndex(l => /^Suscriptor:$/.test(l.text)); i0 = k >= 0 ? k - 1 : -2; }
+      let cur = null;
+      for (let j = i0 + 1; i0 > -2 && j < lines.length && j <= i0 + 16; j++) {
+        const tx = lines[j].text.trim(); if (/^Este Pagar/i.test(tx)) break;
+        const ms = tx.match(RS), ma = ms ? null : tx.match(RA);
+        if (ms || ma) { cur = dom[ms ? "s" : "a"] = { pno: lines[j].pno, buf: [], fin: false }; const r = (ms || ma)[1]; if (r) cur.buf.push(r); }
+        else if (/^(?:\d{1,3}|en:|No\. RECA.*)$/i.test(tx)) continue;
+        else if (cur && (!cur.fin || /^y\/o\b/i.test(tx)) && cur.buf.length < 4) { cur.buf.push(tx); cur.fin = false; }
+        if (cur && /\bC\.?\s?P\.?\s*:?\s*\d{5}\s*\.?$/i.test(cur.buf[cur.buf.length - 1] || "")) cur.fin = true;
+      }
     }
-    if (iA >= 0) { F(f, "avalCalle", lines[iA + 1]?.text, "Domicilio del aval (p." + lines[iA].pno + ")"); F(f, "avalCP", grab(lines[iA + 1]?.text, /C\.P\.\s*(\d{5})/), "Domicilio del aval (p." + lines[iA].pno + ")"); }
+    const dtx = o => o ? o.buf.join(" ").replace(/\s+/g, " ").trim() : "";
+    if (dom.s) {
+      const parts = dtx(dom.s).split(/\s+y\/o\s+/i).map(t => t.trim()).filter(Boolean), ub = "Domicilio del suscriptor (p." + dom.s.pno + ")";
+      x.domicilios = parts.map(t => ({ texto: t, cp: grab(t, CPRE), ubic: ub }));
+      if (parts.length === 1) { F(f, "domCalle", parts[0], ub); F(f, "domCP", x.domicilios[0].cp, ub); }
+    }
+    if (dom.a) { const t = dtx(dom.a), ub = "Domicilio del aval (p." + dom.a.pno + ")"; F(f, "avalCalle", t, ub); F(f, "avalCP", grab(t, CPRE), ub); }
     F(f, "fechaFirma", grab(all, new RegExp("medios electr[\u00f3o]nicos, el " + DATE_WORDS, "i")), "Lugar y fecha de suscripci\u00f3n");
     x.hojasTexto = grab(all, /se suscribe en (\d+ Hojas?)/i);
     x.conAval = lines.some(l => /^.?Aval 1.?$/.test(l.text.trim()));
@@ -1012,7 +1028,7 @@
         reg("pagare", "Tasa moratoria", fu("pagare", "tasaMor", "Intereses moratorios"), fv("pagare", "tasaMor"));
         const pgT = one("pagare").pages.map(p => pageFlat(p)).join(" ").replace(/\s+/g, " ");
         const domBlk = grab(pgT, /como su domicilio el ubicado en:\s*(.{0,600}?)\s*Este Pagar[\u00e9e] se suscribe/i) || "";
-        const domSus = fv("pagare", "domCalle") || grab(domBlk, /^(.*?)(?:\s*(?:Avale?s?:|Ava:|Direcci[\u00f3o]n Aval)|$)/i);
+        const domSus = fv("pagare", "domCalle") || (PG.domicilios || []).map(d => d.texto).join(" y/o ") || grab(domBlk, /^(.*?)(?:\s*(?:Avale?s?:|Ava:|Direcci[\u00f3o]n Aval)|$)/i);
         reg("pagare", "Domicilio del suscriptor", fu("pagare", "domCalle", "Domicilios"), domSus);
         if (PG.conAval) reg("pagare", "Domicilio del aval", fu("pagare", "avalCalle", "Domicilio del aval"), fv("pagare", "avalCalle") || grab(domBlk, /(?:Avale?s?:|Ava:|Direcci[\u00f3o]n Aval 1|Domicilio del Aval:?)\s*(.+)$/i));
         reg("pagare", "Fecha de suscripci\u00f3n", fu("pagare", "fechaFirma", "Lugar y fecha"), fv("pagare", "fechaFirma"), { re: yearRe });
@@ -1383,7 +1399,7 @@
       // 2) C\u00f3digos postales: siempre 5 d\u00edgitos
       const bad = new Map();
       const addBad = (doc, ubic, cp, ocr) => { const k = doc + "|" + cp; if (!bad.has(k)) bad.set(k, { doc, ubic: [], cp, ocr }); const e = bad.get(k); if (!e.ubic.includes(ubic)) e.ubic.push(ubic); e.ocr = e.ocr && ocr; };
-      const RE_CP = /(?:\bC\.\s?P\.?|\bCP\b\.?|C[\u00f3o]digo Postal:?)\s*:?\s*(\d{3,6})(?!\d)(?!\.\d)/gi;
+      const RE_CP = /(?:\bC\.\s?P\.?|\bCP(?![A-Za-z])\.?|C[\u00f3o]digo Postal:?)\s*:?\s*(\d{3,6})(?!\d)(?!\.\d)/gi;
       [["contrato", "Contrato"], ["pagare", "Pagar\u00e9"], ["convenio", "Convenio de adhesi\u00f3n"], ["csf", "Constancia fiscal"], ["kyc", "KYC"]].forEach(([k, lab]) => {
         (one(k)?.pages || []).forEach(p => { const t = pageFlat(p); if (k === "contrato" && /CAR[\u00c1A]TULA DE CR[\u00c9E]DITO/.test(t)) return; for (const m of t.matchAll(RE_CP)) if (m[1].length !== 5) addBad(lab, "p." + p.no, m[1], p.source === "ocr"); });
       });
@@ -1395,17 +1411,17 @@
         else disc("Media", `C\u00f3digo postal con ${e.cp.length} d\u00edgitos`, `${e.doc}, ${e.ubic.join(", ")}: C.P. ${e.cp}.`, `Los c\u00f3digos postales tienen 5 d\u00edgitos.${fix}`, "Un c\u00f3digo postal incompleto no identifica bien el domicilio.");
       });
 
-      // 3) Domicilios incluidos (persona moral): el fiscal y operativo del Anexo de Datos Generales en pagar\u00e9 y convenio;
-      //    el del obligado solidario en el pagar\u00e9. El KYC puede no traerlos.
+      // 3) Domicilios incluidos: en persona moral, el fiscal y operativo del Anexo de Datos Generales en pagar\u00e9 y convenio;
+      //    en las dos, el del obligado solidario en el pagar\u00e9 (se busca en todo el texto del pagar\u00e9). El KYC puede no traerlos.
       const adgPM = !esPF && get("contrato", "domCalle")?.v ? { calle: get("contrato", "domCalle").v, colonia: get("contrato", "domColonia")?.v, municipio: get("contrato", "domMunicipio")?.v, cp: cpOf(get("contrato", "domCP")?.v), ubic: get("contrato", "domCalle").ubic } : null;
       if (adgPM) [["pagare", "Pagar\u00e9", "el pagar\u00e9"], ["convenio", "Convenio de adhesi\u00f3n", "el convenio de adhesi\u00f3n"]].forEach(([k, lab, art]) => {
         if (!one(k) || get(k, "domCalle")?.v) return; // si el documento trae el domicilio, ya se compara campo por campo
         if (addrIn(adgPM, txtOf(k)) === false) disc("Media", `Domicilio fiscal y operativo no incluido en ${art}`, `Contrato, ${adgPM.ubic}: ${addrText(adgPM)}.`, `${lab}: no aparece ese domicilio.`, "Los domicilios del Anexo de Datos Generales deben venir en el pagar\u00e9 y en el convenio de adhesi\u00f3n.");
       });
       const avC = get("contrato", "avalCalle");
-      if (avC?.v && !C.sinObligado && one("pagare") && !get("pagare", "avalCalle")?.v) {
-        const a = { calle: avC.v, cp: cpOf(get("contrato", "avalCP")?.v) };
-        if (addrIn(a, txtOf("pagare")) === false) disc("Media", "Domicilio del obligado solidario no incluido en el pagar\u00e9", `Contrato, ${avC.ubic}: ${addrText(a)}.`, "Pagar\u00e9: no aparece ese domicilio.", "El domicilio del obligado solidario del Anexo de Datos Generales debe coincidir con el del pagar\u00e9.");
+      if (avC?.v && !C.sinObligado && one("pagare")) {
+        const a = { calle: avC.v, cp: cpOf(get("contrato", "avalCP")?.v) }, pgAv = get("pagare", "avalCalle");
+        if (addrIn(a, txtOf("pagare")) === false) disc("Media", "Domicilio del obligado solidario no incluido en el pagar\u00e9", `Contrato, ${avC.ubic}: ${addrText(a)}.`, pgAv?.v ? `Pagar\u00e9, ${pgAv.ubic}: ${pgAv.v}.` : "Pagar\u00e9: no aparece ese domicilio.", "El domicilio del obligado solidario del Anexo de Datos Generales debe coincidir con el del pagar\u00e9.");
       }
 
       // 4) Anexo A: la ubicaci\u00f3n debe coincidir con el domicilio operativo del Anexo de Datos Generales
