@@ -160,7 +160,7 @@ details>summary{cursor:pointer;font-weight:600;font-size:.88rem;color:var(--acce
 
 <div class="page">
   <header>
-    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 02/12/2026, 08:10</div>
+    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 02/12/2026, 08:54</div>
     <div style="display:flex;align-items:flex-start;gap:12px;justify-content:space-between;flex-wrap:wrap;margin-top:6px">
       <h1 style="flex:1 1 auto">Extractor de Estados de Cuenta</h1>
       <button type="button" id="collapseAllBtn" title="Minimizar o expandir todos los pasos" aria-label="Minimizar o expandir todos los pasos">⇅ Minimizar todo</button>
@@ -532,7 +532,40 @@ const nearest=(hdr,keys,x1)=>keys.filter(k=>hdr[k]).reduce((a,k)=>Math.abs(hdr[k
 const MESES_L=['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
 const MESES_3=['ENE','FEB','MAR','ABR','MAY','JUN','JUL','AGO','SEP','OCT','NOV','DIC'];
 const ddmmyyyy=(d,m,y)=>`${String(d).padStart(2,'0')}/${String(m+1).padStart(2,'0')}/${y}`;
-const firstText=(pdf,n=2)=>pdf.pages.slice(0,n).map(p=>p.items.map(i=>i.s).join(' ')).join(' ');
+// Normalización de texto para OCR: palabras MAYÚSCULAS que vienen con dígitos
+// parecidos a letras (0↔O, l↔I, 1↔I, 5↔S) se corrigen SÓLO cuando el carácter
+// está entre dos letras mayúsculas. Así no se tocan CLABEs ni cuentas (puros
+// dígitos sin letras alrededor). Sirve para que los detectores de banco no se
+// rompan por errores típicos de OCR como DEP0SITO, DESCRIPClON, RETlRO, etc.
+function _ocrNorm(s){
+  if(!s) return s;
+  const L='A-ZÁÉÍÓÚÑ';
+  // Iteramos hasta estabilizar: si "D1G1T0" se arregla en una pasada sólo parcialmente
+  // (el 1 se vuelve I, dejando al 0 ahora rodeado por letras), la siguiente lo completa.
+  let prev;
+  for(let i=0;i<3;i++){
+    prev=s;
+    s=s.replace(new RegExp(`([${L}])0([${L}])`,'g'),'$1O$2');
+    s=s.replace(new RegExp(`([${L}])l([${L}])`,'g'),'$1I$2');
+    s=s.replace(new RegExp(`([${L}])1([${L}])`,'g'),'$1I$2');
+    s=s.replace(new RegExp(`([${L}])5([${L}])`,'g'),'$1S$2');
+    if(s===prev) break;
+  }
+  // Meses de 3 letras con dígito por letra (muy común en fechas tipo DD-MMM-YY):
+  // 0CT→OCT, N0V→NOV, D1C→DIC, 5EP→SEP, A60/AG0→AGO, I0V→NOV, OC7→OCT, ABF→ABR, J0L→JUL.
+  s=s.replace(/\b0CT\b/g,'OCT').replace(/\bN0V\b/g,'NOV').replace(/\bD1C\b/g,'DIC')
+     .replace(/\b5EP\b/g,'SEP').replace(/\bA60\b/g,'AGO').replace(/\bAG0\b/g,'AGO')
+     .replace(/\bI0V\b/g,'NOV').replace(/\bOC7\b/g,'OCT').replace(/\bABF\b/g,'ABR')
+     .replace(/\bJ0L\b/g,'JUL');
+  return s;
+}
+// firstText aplica la normalización OCR automáticamente cuando el PDF viene de OCR.
+// Los parsers que extraen CLABEs, cuentas o montos usan regex de puros dígitos, así
+// que no les afecta; los detectores de encabezado sí ganan tolerancia.
+const firstText=(pdf,n=2)=>{
+  const raw=pdf.pages.slice(0,n).map(p=>p.items.map(i=>i.s).join(' ')).join(' ');
+  return pdf.ocr ? _ocrNorm(raw) : raw;
+};
 function newAcct(o){return Object.assign({num:'',name:'',rows:[],si:null,sf:null,tdep:null,tret:null,nmov:null,amtItems:[]},o)}
 function addAmt(acct,w,col,page){acct.amtItems.push({s:w.s,x:w.x0,w:w.x1-w.x0,f:w.f,h:w.h,page,col})}
 
@@ -694,7 +727,7 @@ const SANTANDER={id:'santander',name:'Santander',
     const t1raw=firstText(pdf,1);const t1=t1raw.replace(/[-]/g,c=>SANT_MAP[c]||c);
     const mp=t1.match(/PERIODO DEL (\d{2})-([A-Z]{3})-(\d{4}) AL (\d{2})-([A-Z]{3})-(\d{4})/);if(mp)o.period={y:+mp[6],m:MESES_3.indexOf(mp[5]),txt:mp[0]};
     const mc=t1.match(/CODIGO DE CLIENTE NO\.\s*(\d+)/);if(mc)o.cliente=mc[1];
-    // CLABE: aparece en la primera página como "CUENTA CLABE: 014…" (18 dígitos) en el bloque "Cuenta de cheques" / "Cuenta de ahorro"
+    // CLABE: aparece en la primera página como "CUENTA CLABE: 014…" en el bloque "Cuenta de cheques" / "Cuenta de ahorro"
     const mcl=t1.match(/CUENTA CLABE:\s*(\d{15,20})/i);if(mcl)acct.clabe=mcl[1];
     // Nombre del producto si está en la primera página (CUENTA SANTANDER PYME, CUENTA EJE, CUENTA UNIVERSITARIA, etc.)
     const mnm=t1.match(/\b(CUENTA SANTANDER\s*(?:PYME|PLUS|EJE|UNIVERSITARIA|BASICA|NEGOCIOS|EMPRESARIAL|LIGHT)?|CUENTA ADVANCE|CUENTA MULTIPLE)\s+(\d{2}-\d{8}-\d)/i);
@@ -1237,8 +1270,12 @@ const BANORTE={id:'banorte',name:'Banorte',
     const hasResumenIntegral=/RESUMEN INTEGRAL/i.test(t);
     const hasDetalle=/DETALLE DE MOVIMIENTOS/.test(t);
     const hasHdrCols=/FECHA[\s\S]{0,120}DESCRIPCI.N[\s\S]{0,120}DEP.?OSITO[\s\S]{0,120}RETIRO[\s\S]{0,120}SALDO/i.test(t);
+    // En PDFs escaneados el letrero "DETALLE DE MOVIMIENTOS" suele venir en blanco
+    // sobre barra roja (Tesseract se lo salta), pero las columnas de la tabla sí
+    // se leen. Basta con que esté una u otra señal junto con los marcadores propios
+    // del banco (nombre o CLABE 072 + producto Enlace / Resumen Integral).
     return (hasNameBanorte || (hasClabe072 && (hasProductoEnlace||hasResumenIntegral)))
-           && hasDetalle && hasHdrCols;
+           && (hasDetalle || hasHdrCols);
   },
   parse(pdf){
     const o={accounts:[],period:null,cliente:''};const acct=newAcct({});o.accounts.push(acct);
@@ -2518,7 +2555,10 @@ async function ocrFile(F,onProg){
       for(const wd of l.words){const s=(wd.text||'').trim();if(!s)continue;
         const cx=(wd.bbox.x0+wd.bbox.x1)/2,by=bl.y0+(bl.y1-bl.y0)*(cx-bl.x0)/dx;
         const tk=ocrToken(s);if(!tk)continue;
-        items.push({x:wd.bbox.x0/OCR_SCALE,t:by/OCR_SCALE,w:(wd.bbox.x1-wd.bbox.x0)/OCR_SCALE,s:tk,raw:s,f:'OCR',h:Math.round((wd.bbox.y1-wd.bbox.y0)/OCR_SCALE*10)/10,conf:wd.confidence})}}
+        // Normaliza los 0/l/1/5 que cayeron entre letras mayúsculas: DEP0SITO→DEPOSITO,
+        // DEPÓSlTO→DEPÓSITO, RETlRO→RETIRO. No toca cifras ni palabras en minúscula.
+        const tkNorm=_ocrNorm(tk);
+        items.push({x:wd.bbox.x0/OCR_SCALE,t:by/OCR_SCALE,w:(wd.bbox.x1-wd.bbox.x0)/OCR_SCALE,s:tkNorm,raw:s,f:'OCR',h:Math.round((wd.bbox.y1-wd.bbox.y0)/OCR_SCALE*10)/10,conf:wd.confidence})}}
     pg.items=items;pg.ocr=true;cv.width=cv.height=0;done++;onProg&&onProg(`Reconociendo ${F.name}: página ${done} de ${todo.length}`,done/todo.length);
   };
   const queue=[...todo];await Promise.all(pool.workers.map(async w=>{while(queue.length){await one(w,queue.shift())}}));
