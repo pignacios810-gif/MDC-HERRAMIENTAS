@@ -160,7 +160,7 @@ details>summary{cursor:pointer;font-weight:600;font-size:.88rem;color:var(--acce
 
 <div class="page">
   <header>
-    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 01/12/2026, 13:33</div>
+    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 02/12/2026, 08:10</div>
     <div style="display:flex;align-items:flex-start;gap:12px;justify-content:space-between;flex-wrap:wrap;margin-top:6px">
       <h1 style="flex:1 1 auto">Extractor de Estados de Cuenta</h1>
       <button type="button" id="collapseAllBtn" title="Minimizar o expandir todos los pasos" aria-label="Minimizar o expandir todos los pasos">⇅ Minimizar todo</button>
@@ -181,6 +181,32 @@ details>summary{cursor:pointer;font-weight:600;font-size:.88rem;color:var(--acce
     <div class="bar" id="bar" hidden><i id="barFill"></i></div>
     <p id="prog" class="status" aria-live="polite" style="margin:0"></p>
     <div class="files" id="files"></div>
+    <!-- Datos esperados del titular: si se llenan, cada archivo cargado se compara y
+         se avisa cuando alguno no coincide. Útil cuando se cargan varios meses del
+         mismo expediente y hay que confirmar que son todos de la misma cuenta. -->
+    <div id="titEsperado" style="margin-top:14px;padding:12px 14px;border-radius:8px;background:rgba(34,211,238,.05);border:1px solid rgba(34,211,238,.25)">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <span style="font-size:1.05rem">🪪</span>
+        <b style="font-size:.95rem">¿A quién deben estar todos estos estados? (opcional)</b>
+        <button type="button" class="btn ghost sm" id="titClear" style="margin-left:auto">Limpiar</button>
+      </div>
+      <p class="status" style="margin:-2px 0 8px;font-size:.82rem">Captura la CLABE, cuenta y nombre del titular que esperas; cada archivo cargado se compara contra eso y te avisa si alguno no coincide. Los datos se guardan sólo en tu navegador.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:.82rem">
+          <span>CLABE esperada <span class="status" style="font-size:.74rem">(18 dígitos)</span></span>
+          <input type="text" id="titClabe" inputmode="numeric" maxlength="24" placeholder="012345678901234567" style="font-family:var(--mono,monospace);font-size:.88rem;padding:7px 9px">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:.82rem">
+          <span>Cuenta esperada <span class="status" style="font-size:.74rem">(10-14 dígitos)</span></span>
+          <input type="text" id="titCuenta" inputmode="numeric" maxlength="24" placeholder="0123456789" style="font-family:var(--mono,monospace);font-size:.88rem;padding:7px 9px">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:.82rem">
+          <span>Nombre o razón social esperado</span>
+          <input type="text" id="titNombre" maxlength="120" placeholder="ACME SA DE CV" style="font-size:.88rem;padding:7px 9px">
+        </label>
+      </div>
+      <div id="titResultado" style="margin-top:10px"></div>
+    </div>
   </section>
 
   <section class="card collapsible" aria-labelledby="h-cfg" data-collkey="p2">
@@ -668,7 +694,7 @@ const SANTANDER={id:'santander',name:'Santander',
     const t1raw=firstText(pdf,1);const t1=t1raw.replace(/[-]/g,c=>SANT_MAP[c]||c);
     const mp=t1.match(/PERIODO DEL (\d{2})-([A-Z]{3})-(\d{4}) AL (\d{2})-([A-Z]{3})-(\d{4})/);if(mp)o.period={y:+mp[6],m:MESES_3.indexOf(mp[5]),txt:mp[0]};
     const mc=t1.match(/CODIGO DE CLIENTE NO\.\s*(\d+)/);if(mc)o.cliente=mc[1];
-    // CLABE: aparece en la primera página como "CUENTA CLABE: 014180655055665201" en el bloque "Cuenta de cheques" / "Cuenta de ahorro"
+    // CLABE: aparece en la primera página como "CUENTA CLABE: 014…" (18 dígitos) en el bloque "Cuenta de cheques" / "Cuenta de ahorro"
     const mcl=t1.match(/CUENTA CLABE:\s*(\d{15,20})/i);if(mcl)acct.clabe=mcl[1];
     // Nombre del producto si está en la primera página (CUENTA SANTANDER PYME, CUENTA EJE, CUENTA UNIVERSITARIA, etc.)
     const mnm=t1.match(/\b(CUENTA SANTANDER\s*(?:PYME|PLUS|EJE|UNIVERSITARIA|BASICA|NEGOCIOS|EMPRESARIAL|LIGHT)?|CUENTA ADVANCE|CUENTA MULTIPLE)\s+(\d{2}-\d{8}-\d)/i);
@@ -3118,7 +3144,122 @@ function renderFiles(){
   const nOcr=FILES.filter(f=>f.needsOcr).length;
   $('files').innerHTML=(nOcr>1?`<div class="file"><button class="btn sm" type="button" data-ocr="*">Reconocer texto (OCR) en los ${nOcr} archivos que son imagen</button><span class="status">Tarda unos segundos por página; todo se procesa en tu navegador.</span></div>`:'')+FILES.map(f=>f.error?`<div class="file"><b>${esc(f.name)}</b>${chip(f.needsOcr?'warn':'bad',f.needsOcr?'Es imagen':'No se pudo procesar')}<span class="status">${esc(f.error)}</span>${f.needsOcr?`<button class="btn ghost sm" type="button" data-ocr="${esc(f.name)}">Reconocer texto (OCR)</button>`:''}</div>`:
     `<div class="file"><b>${esc(f.name)}</b><span class="status">Formato ${GROUPS.findIndex(g=>g.id===f.group)+1} · ${f.pdf.numPages} págs. · ${(f.rowsKept||[]).length.toLocaleString('es-MX')} movimiento(s) extraído(s)</span>${f.ocr?chip('info','Leído por OCR'):''}${f.lastErr?chip('bad',f.lastErr):verdict(f)}</div>`).join('');
+  renderTitularEsperado();
 }
+
+/* ====================== Titular esperado (opcional) ======================
+   Tres inputs — CLABE, cuenta, nombre — que el usuario captura para marcar
+   contra ellos todo lo cargado. Útil para confirmar que varios meses del
+   mismo expediente son de la misma cuenta. Persiste en localStorage.
+*/
+const TIT_KEY='extractor_titular_esperado';
+function titGet(){try{return JSON.parse(localStorage.getItem(TIT_KEY)||'{}')}catch(e){return {}}}
+function titSet(v){try{localStorage.setItem(TIT_KEY,JSON.stringify(v))}catch(e){}}
+function titNormClabe(s){return String(s||'').replace(/\D+/g,'')}
+function titNormCuenta(s){return String(s||'').replace(/\D+/g,'')}
+function titNormNombre(s){
+  return String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'')
+    .toLowerCase().replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();
+}
+function titCheckFile(f, exp){
+  // Devuelve {clabe:'ok'|'bad'|'na', cuenta:..., nombre:..., detail}
+  const r={clabe:'na',cuenta:'na',nombre:'na',detail:{}};
+  if(!f.parsed||!f.parsed.accounts||!f.parsed.accounts.length) return r;
+  const accts=f.parsed.accounts;
+  // Juntar todas las CLABEs/cuentas/nombres del archivo (puede tener varias cuentas)
+  const clabes=accts.map(a=>titNormClabe(a.clabe)).filter(x=>x.length>=10);
+  const cuentas=accts.map(a=>titNormCuenta(a.num)).filter(x=>x.length>=6);
+  const nombres=[];
+  // Preferir el titular real extraído del PDF (razón social o nombre de persona),
+  // porque f.parsed.cliente en BBVA es el No. de Cliente y a.name es la etiqueta
+  // corta tipo "BBVA · 1234567890", ninguno sirve para comparar nombre.
+  try{
+    if(typeof titularFromPdf==='function' && f.pdf){
+      const t=titularFromPdf(f.pdf);
+      if(t) nombres.push(t);
+    }
+  }catch(e){}
+  if(f.parsed.cliente && !/^\d+$/.test(f.parsed.cliente) && f.parsed.cliente.length>=4) nombres.push(f.parsed.cliente);
+  accts.forEach(a=>{if(a.name)nombres.push(a.name)});
+  if(exp.clabe){
+    const e=titNormClabe(exp.clabe);
+    r.clabe = clabes.some(c=>c===e) ? 'ok'
+            : clabes.length ? 'bad' : 'missing';
+    r.detail.clabe=clabes;
+  }
+  if(exp.cuenta){
+    const e=titNormCuenta(exp.cuenta);
+    // La CLABE suele contener la cuenta: también se acepta si la cuenta esperada
+    // está contenida en la CLABE (sufijo típico) o viceversa.
+    const match=cuentas.some(c=>c===e||(e.length>=8&&(c.endsWith(e)||e.endsWith(c))))
+      || clabes.some(c=>c.includes(e));
+    r.cuenta = match ? 'ok' : (cuentas.length||clabes.length) ? 'bad' : 'missing';
+    r.detail.cuenta=cuentas;
+  }
+  if(exp.nombre){
+    const nExp=titNormNombre(exp.nombre);
+    const words=nExp.split(/\s+/).filter(w=>w.length>=4);
+    let ok=false;
+    for(const n of nombres){
+      const nm=titNormNombre(n); if(!nm) continue;
+      if(nm===nExp){ok=true;break}
+      if(words.length>=1){
+        const hits=words.filter(w=>nm.includes(w)).length;
+        if(hits>=Math.max(2,Math.ceil(words.length*0.6))){ok=true;break}
+        if(words.length===1 && nm.includes(words[0])){ok=true;break}
+      }
+      if(nm.length>=8 && (nm.includes(nExp)||nExp.includes(nm))){ok=true;break}
+    }
+    r.nombre = ok ? 'ok' : nombres.length ? 'bad' : 'missing';
+    r.detail.nombre=nombres;
+  }
+  return r;
+}
+function renderTitularEsperado(){
+  const out=$('titResultado'); if(!out) return;
+  const exp=titGet();
+  const loaded=(typeof FILES!=='undefined'?FILES:[]).filter(f=>!f.error&&f.parsed);
+  if(!exp.clabe&&!exp.cuenta&&!exp.nombre){
+    out.innerHTML=loaded.length?'<p class="status" style="margin:0;font-size:.82rem">Captura al menos uno de los 3 campos de arriba para comparar.</p>':'';
+    return;
+  }
+  if(!loaded.length){
+    out.innerHTML='<p class="status" style="margin:0;font-size:.82rem">Carga uno o más estados de cuenta para empezar a comparar.</p>';
+    return;
+  }
+  const rows=loaded.map(f=>({f, r:titCheckFile(f,exp)}));
+  const anyBad=rows.some(x=>['clabe','cuenta','nombre'].some(k=>x.r[k]==='bad'));
+  const banner=anyBad
+    ? `<div style="padding:8px 12px;border-radius:6px;background:var(--bad-bg);border:1px solid rgba(255,138,192,.45);margin-bottom:8px;font-size:.88rem"><b style="color:var(--bad-ink)">⚠ Al menos un archivo no coincide</b> con lo que capturaste. Revisa abajo cuál.</div>`
+    : `<div style="padding:8px 12px;border-radius:6px;background:var(--ok-bg);border:1px solid rgba(94,234,212,.45);margin-bottom:8px;font-size:.88rem"><b style="color:var(--ok-ink)">✓ Todos los archivos cargados coinciden</b> con los datos que capturaste.</div>`;
+  const cellChip=(s,detail,field)=>{
+    if(s==='ok') return chip('ok','Coincide');
+    if(s==='bad'){const v=(detail&&detail[field]&&detail[field][0])||'(sin dato)';return chip('bad','No coincide')+`<div class="status" style="font-size:.74rem;margin-top:2px">leído: <span class="mono">${esc(v)}</span></div>`}
+    if(s==='missing') return chip('warn','No viene en el PDF');
+    return '<span class="status" style="font-size:.78rem">—</span>';
+  };
+  out.innerHTML=banner+'<div class="tw"><table style="font-size:.84rem"><thead><tr><th>Archivo</th>'
+    +(exp.clabe?'<th>CLABE</th>':'')
+    +(exp.cuenta?'<th>Cuenta</th>':'')
+    +(exp.nombre?'<th>Nombre</th>':'')
+    +'</tr></thead><tbody>'
+    +rows.map(({f,r})=>`<tr><td><b>${esc(f.name)}</b></td>`
+      +(exp.clabe?`<td>${cellChip(r.clabe,r.detail,'clabe')}</td>`:'')
+      +(exp.cuenta?`<td>${cellChip(r.cuenta,r.detail,'cuenta')}</td>`:'')
+      +(exp.nombre?`<td>${cellChip(r.nombre,r.detail,'nombre')}</td>`:'')
+      +'</tr>').join('')
+    +'</tbody></table></div>';
+}
+// Enganche: cargar valores guardados, reaccionar a cambios
+(function initTitularEsperado(){
+  const el=id=>document.getElementById(id); if(!el('titClabe')) return;
+  const saved=titGet();
+  el('titClabe').value=saved.clabe||''; el('titCuenta').value=saved.cuenta||''; el('titNombre').value=saved.nombre||'';
+  const save=()=>{titSet({clabe:el('titClabe').value.trim(),cuenta:el('titCuenta').value.trim(),nombre:el('titNombre').value.trim()});renderTitularEsperado()};
+  ['titClabe','titCuenta','titNombre'].forEach(id=>{const e=el(id); e&&e.addEventListener('input',save)});
+  const cb=el('titClear'); cb&&cb.addEventListener('click',()=>{el('titClabe').value='';el('titCuenta').value='';el('titNombre').value='';save()});
+  renderTitularEsperado();
+})();
 $('files').addEventListener('click',ev=>{const b=ev.target.closest('[data-ocr]');if(!b)return;const n=b.dataset.ocr;runOcr(n==='*'?null:[n])});
 let page=0,FR=[];const PS=200;
 const COLF={}; // {groupId: {colIdx: 'texto'}} filtros por columna
@@ -3974,7 +4115,10 @@ function cpartyParse(desc,ref){
   return {clabes,cuentas,rfcs,names:[...names],bancos:[...bancos]};
 }
 // Palabras/frases que descartan una línea como posible razón social (son fijas del encabezado).
-const TIT_SKIP_RE=/^(BBVA|BANORTE|BANAMEX|HSBC|SANTANDER|SCOTIABANK|INBURSA|BANREGIO|HEY|MIFEL|AFIRME|MULTIVA|BANBAJIO|BANCO DEL BAJIO|CITI|AZTECA|BANCOPPEL|STP|ALBO|UALA|MERCADO PAGO|FINSUS|NU MEXICO|KLAR|ESTADO DE CUENTA|CUENTA MAESTRA|CTA\s|MAESTRA PYME|LIBRET.N|ENLACE PERSONAL|AHORRO|CHEQUES|NOMINA|N[OÓ]MINA|INFORMACI[OÓ]N|RESUMEN|SUCURSAL|TELEFONO|TEL[EÉ]FONO|PERIODO|FECHA DE|MONEDA|NACIONAL|PAGINA|P[AÁ]GINA|RFC|R\.F\.C|BANCO|INSTITUCI|GRUPO FINANCIERO|AV\.?\s|CALLE|CDA|COL\.|FRACC|C\.P\.|CP\s*\d|MEX|MEXICO|M[EÉ]XICO|CDMX|D\.F\.|NUEVO LE[OÓ]N|GUANAJUATO|JALISCO|PLAZA|DIRECCI[OÓ]N|EJECUTIVO|CLIENTE|NO\.\s*DE|NUMERO DE)/i;
+const TIT_SKIP_RE=/^(BBVA|BANORTE|BANAMEX|HSBC|SANTANDER|SCOTIABANK|INBURSA|BANREGIO|HEY|MIFEL|AFIRME|MULTIVA|BANBAJIO|BANCO DEL BAJIO|CITI|AZTECA|BANCOPPEL|STP|ALBO|UALA|MERCADO PAGO|FINSUS|NU MEXICO|KLAR|ESTADO DE CUENTA|CUENTA MAESTRA|CTA\s|MAESTRA PYME|LIBRET.N|ENLACE PERSONAL|AHORRO|CHEQUES|NOMINA|N[OÓ]MINA|INFORMACI[OÓ]N|RESUMEN|SUCURSAL|TELEFONO|TEL[EÉ]FONO|PERIODO|FECHA DE|MONEDA|NACIONAL|PAGINA|P[AÁ]GINA|RFC|R\.F\.C|BANCO|INSTITUCI|GRUPO FINANCIERO|AV\.?\s|CALLE|CDA|COL\.|FRACC|C\.P\.|CP\s*\d|MEX|MEXICO|M[EÉ]XICO|CDMX|D\.F\.|NUEVO LE[OÓ]N|GUANAJUATO|JALISCO|PLAZA|DIRECCI[OÓ]N|EJECUTIVO|CLIENTE|NO\.\s*DE|NUMERO DE|REPORTE MENSUAL|TRANSACCIONES|ADMINISTRADOR DE)/i;
+// Palabras que casi siempre son encabezados de tabla, no razones sociales.
+// Si aparecen en la línea candidata, la descartamos aunque esté en mayúsculas.
+const TIT_HEADER_WORDS=/\b(CARGOS|ABONOS|OPERACI[OÓ]N?|LIQUIDACI[OÓ]N?|OPERACILN|LIQUIDACILN|SALDO|SALDOS|DEP[OÓ]SITO|RETIRO|REFERENCIA|CONCEPTO|MOVIMIENTO|RENDIMIENTO|COMPORTAMIENTO|FECHA|IMPORTE|COMISI[OÓ]N|TASA|INTERESES)\b/i;
 // Busca la razón social (nombre del titular) escaneando el texto de las primeras páginas del PDF.
 // Recolecta candidatos y los ordena por un score que privilegia razones sociales reales:
 // más palabras largas, sufijos tipo SA DE CV, y proximidad a un RFC o dirección.
@@ -3982,8 +4126,11 @@ const TIT_SKIP_RE=/^(BBVA|BANORTE|BANAMEX|HSBC|SANTANDER|SCOTIABANK|INBURSA|BANR
 // pueden caer en la MISMA línea. Partimos cada línea por gaps horizontales grandes para separarlos.
 function titularFromPdf(pdf){
   if(!pdf||!pdf.pages) return '';
+  // Sólo la primera página: el titular siempre está ahí. Si leemos más, el escáner
+  // puede confundirse con razones sociales de BENEFICIARIOS que aparecen en el
+  // detalle (p. ej. "SOLUCIONES CANTABRIA SA DE CV" en un SPEI enviado).
   const linesAll=[];       // cada entrada es un segmento visual (ya partido por gaps)
-  for(const pg of pdf.pages.slice(0,2)){
+  for(const pg of pdf.pages.slice(0,1)){
     const lines=wordLines(pg);
     for(const l of lines){
       if(!l.w||!l.w.length){ linesAll.push(l.text||''); continue; }
@@ -4010,6 +4157,7 @@ function titularFromPdf(pdf){
     const words=s.split(/\s+/).filter(w=>w.length>=2);
     if(words.length<2||words.length>8) continue;
     if(TIT_SKIP_RE.test(s)) continue;
+    if(TIT_HEADER_WORDS.test(s)) continue;
     const upCount=(s.match(/[A-ZÁÉÍÓÚÑ]/g)||[]).length;
     const loCount=(s.match(/[a-záéíóúñ]/g)||[]).length;
     if(upCount<4||upCount<loCount) continue;
