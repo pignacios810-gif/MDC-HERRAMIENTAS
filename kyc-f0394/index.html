@@ -155,7 +155,7 @@ button{cursor:pointer}
   <p class="priv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Los archivos se leen dentro de tu navegador. No se suben ni se guardan en ningún servidor.</span></p>
 </div></section>
 <header class="top"><div class="top-in">
-  <div class="brand" title="Versión de la herramienta"><b>KYC Persona Física · F/0394</b><span>Sofimex, Institución de Garantías · Fiduciario · <b class="ver">Versión 27-nov-2026 (72)</b></span></div>
+  <div class="brand" title="Versión de la herramienta"><b>KYC Persona Física · F/0394</b><span>Sofimex, Institución de Garantías · Fiduciario · <b class="ver">Versión 05-dic-2026 (73)</b></span></div>
   <div class="meter"><div class="bar"><i id="barFill"></i></div><span id="meterTxt">0 de 0 campos</span></div>
   <div class="actions">
     <button class="btn primary" id="btnPdf" type="button">Descargar PDF lleno</button>
@@ -1036,7 +1036,7 @@ function ruleExtract(text) {
     const cells = cellsOf(raw).map(c => c.replace(/^[\s|"'•·\-\[\]{}()]+/, "").replace(/\s+$/, ""));
     const used = new Set();
     // Valor = siguiente celda con contenido, salvo que esa celda sea otro rótulo (entonces el dato está vacío)
-    const isLabelCell = c => { const n2 = normKeep(c.trim()); return /^DOMICIL|^CAMPOS?$|^DATOS$/.test(n2) || RULE_RE.some(([re]) => re.test(n2)) || ADDR_RE.some(([re]) => re.test(n2) && !/\d/.test(n2)) || /^IDENTIFICACI|^ID ANTICIPA|^NOMBRE COMPLETO/.test(n2); };
+    const isLabelCell = c => { const n2 = normKeep(c.trim()); return /^DOMICIL|^CAMPOS?$|^DATOS$/.test(n2) || RULE_RE.some(([re]) => re.test(n2)) || ADDR_RE.some(([re]) => { const m = n2.match(re); return m && !/\d/.test(n2) && /^\s*(:.*)?$/.test(n2.slice(m[0].length)); }) || /^IDENTIFICACI|^ID ANTICIPA|^NOMBRE COMPLETO/.test(n2); };
     const nextVal = i => { for (let j = i + 1; j < cells.length; j++) { if (!cells[j].trim()) continue; if (isLabelCell(cells[j])) return ""; used.add(j); return cellValue(cells[j]); } return ""; };
     for (let i = 0; i < cells.length; i++) {
       if (used.has(i)) continue;
@@ -1065,7 +1065,8 @@ function ruleExtract(text) {
         // Un renglón propio de «Número exterior / interior» manda sobre el número sacado de «Calle y número»
         const put = (key, v, force) => { if (v && (force || !out[key + sec])) out[key + sec] = { value: v, ev: `${where} · ${lab}: ${value}` }; };
         if (k === "calle") { const st2 = splitStreet(value); put("CALLE", UP(st2.calle)); put("NÚM EXTERIOR", UP(st2.ext)); put("NÚM INTERIOR", UP(st2.int).replace(/^(INT\.?|INTERIOR)\s*/, "")); }
-        else if (k === "C POSTAL") { const d = value.match(/\d{5}/); if (d) put("C POSTAL", d[0]); }
+        // C.P. de 4 dígitos: Excel guardó el número y se comió el cero de adelante (06720 → 6720)
+        else if (k === "C POSTAL") { const d = value.match(/\d{5}/) || (value.match(/^\D*(\d{4})\D*$/) && [value.match(/^\D*(\d{4})\D*$/)[1].padStart(5, "0")]); if (d) put("C POSTAL", d[0]); }
         else if (k === "NÚM EXTERIOR" || k === "NÚM INTERIOR") { const u = UP(value).replace(/^(?:(?:N[UÚ]M(?:ERO)?|NO)\.?\s*)?(?:EXT|INT)(?:ERIOR)?\.?\s*[#:.\-]?\s*/, ""); put(k, /^(S\/?N|N\/?A|SIN N[UÚ]MERO|NO APLICA|-+)$/.test(u) ? "S/N" : u, true); }
         else put(k, UP(value));
         secHas[sec] = true;
