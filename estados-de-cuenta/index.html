@@ -160,7 +160,7 @@ details>summary{cursor:pointer;font-weight:600;font-size:.88rem;color:var(--acce
 
 <div class="page">
   <header>
-    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 02/12/2026, 08:54</div>
+    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 08/12/2026, 16:00</div>
     <div style="display:flex;align-items:flex-start;gap:12px;justify-content:space-between;flex-wrap:wrap;margin-top:6px">
       <h1 style="flex:1 1 auto">Extractor de Estados de Cuenta</h1>
       <button type="button" id="collapseAllBtn" title="Minimizar o expandir todos los pasos" aria-label="Minimizar o expandir todos los pasos">⇅ Minimizar todo</button>
@@ -511,11 +511,27 @@ const MP_COLS=['Fecha y hora','Descripción','Detalle adicional','ID de transacc
 
 /* ====================== Lectores dedicados por banco ====================== */
 // Palabras con posición a partir de los items de pdf.js (se parten los items con espacios)
+// Fecha pegada al concepto en una misma palabra: "02-MAR-26OFTALMOVISION",
+// "03-MAR-26MBAN0100…", "12/MAR/2026SPEI". Algunos estados (p. ej. Banorte) imprimen
+// la fecha sin espacio antes del concepto; el lector sólo reconoce la fecha si es una
+// palabra propia. Sólo aplica a palabras que EMPIEZAN con fecha completa con mes en
+// letras: año de 4 dígitos si sigue una letra; año de 2 dígitos si sigue una letra o
+// un dígito+letra (el OCR lee O→0 y S→5 al inicio del concepto).
+const _MMM='ENE|FEB|MAR|ABR|MAY|JUN|JUL|AGO|SEP|OCT|NOV|DIC';
+const _GLUED_DATE=new RegExp(`^(\\d{1,2}[-/](?:${_MMM})[-/](?:\\d{4}(?=[A-Za-zÁÉÍÓÚÑáéíóúñ])|\\d{2}(?=[A-ZÁÉÍÓÚÑ]|\\d[A-ZÁÉÍÓÚÑ])))(.+)$`);
+function _gluedDateSplit(w){const m=_GLUED_DATE.exec(w);return m?[m[1],m[2]]:null}
 function pageWords(page){
   const out=[];
   for(const it of page.items){
     const s=it.s;if(!s.trim())continue;const L=s.length;const re=/\S+/g;let m;
-    while((m=re.exec(s))){out.push({s:m[0],x0:it.x+it.w*m.index/L,x1:it.x+it.w*(m.index+m[0].length)/L,t:it.t,f:it.f,h:it.h,whole:m[0].length===s.trim().length})}
+    while((m=re.exec(s))){
+      const x0=it.x+it.w*m.index/L,x1=it.x+it.w*(m.index+m[0].length)/L;
+      const g=_gluedDateSplit(m[0]);
+      if(g){const xm=x0+(x1-x0)*g[0].length/m[0].length;
+        out.push({s:g[0],x0,x1:xm,t:it.t,f:it.f,h:it.h,whole:false});
+        out.push({s:g[1],x0:xm,x1,t:it.t,f:it.f,h:it.h,whole:false});
+        continue}
+      out.push({s:m[0],x0,x1,t:it.t,f:it.f,h:it.h,whole:m[0].length===s.trim().length})}
   }
   return out;
 }
@@ -557,6 +573,16 @@ function _ocrNorm(s){
      .replace(/\b5EP\b/g,'SEP').replace(/\bA60\b/g,'AGO').replace(/\bAG0\b/g,'AGO')
      .replace(/\bI0V\b/g,'NOV').replace(/\bOC7\b/g,'OCT').replace(/\bABF\b/g,'ABR')
      .replace(/\bJ0L\b/g,'JUL');
+  return s;
+}
+// Ajustes de OCR al inicio de una fecha (sólo para texto que viene de OCR):
+// día con O/l en lugar de 0/1 ("O2-MAR-26" → "02-MAR-26") y concepto pegado que
+// empieza con una O leída como cero ("02-MAR-260FTALMOVISION" → "02-MAR-26OFTALMOVISION",
+// que pageWords ya sabe partir en fecha + concepto).
+function _ocrDateFix(s){
+  if(!s||s.length<8) return s;
+  s=s.replace(new RegExp(`^([0-9OoIl]{2})(?=[-/](?:${_MMM})[-/]\\d{2})`),d=>d.replace(/[Oo]/g,'0').replace(/[Il]/g,'1'));
+  s=s.replace(new RegExp(`^(\\d{1,2}[-/](?:${_MMM})[-/](?:\\d{4}|\\d{2}))0(?=[A-ZÁÉÍÓÚÑ]{3})`),'$1O');
   return s;
 }
 // firstText aplica la normalización OCR automáticamente cuando el PDF viene de OCR.
@@ -1332,6 +1358,10 @@ const BANORTE={id:'banorte',name:'Banorte',
     if(mrt){acct.tret_imp=amtVal(mrt[1]);acct.tret=amtVal(mrt[1])+(mcm?amtVal(mcm[1]):0)+(miv?amtVal(miv[1]):0)+(mip?amtVal(mip[1]):0)+(misr?amtVal(misr[1]):0)}
     if(!acct.name)acct.name='Banorte · '+(acct.num||'');
     const DAY=/^\d{2}-(ENE|FEB|MAR|ABR|MAY|JUN|JUL|AGO|SEP|OCT|NOV|DIC)-\d{2}$/;
+    // Palabras del encabezado comparadas sin acento ni puntuación final: el OCR puede
+    // entregar "DEPOSITO." o "DEPÓSITO" y antes eso hacía que no se encontrara la tabla.
+    const HW=s=>String(s||'').replace(/[.,:;]+$/,'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
+    const isHdr=ws=>ws[0]&&HW(ws[0].s)==='FECHA'&&ws.some(w=>HW(w.s)==='DEPOSITO')&&ws.some(w=>HW(w.s)==='RETIRO')&&ws.some(w=>HW(w.s)==='SALDO');
     let hdr=null,cur=null,inbody=false;
     // Qué cuenta recibe los movimientos actuales (acct = CTA ENLACE PERSONAL; acctInv = INVERSIÓN ENLACE PERSONAL si existe)
     let curAcct=acct;
@@ -1341,18 +1371,18 @@ const BANORTE={id:'banorte',name:'Banorte',
       if(acctInv){
         let sawHeaderPrev=false;
         for(const l of L){
-          if(l.w[0]&&l.w[0].s==='FECHA'&&l.w.some(w=>w.s==='DEPOSITO')){sawHeaderPrev=true;break}
+          if(l.w[0]&&HW(l.w[0].s)==='FECHA'&&l.w.some(w=>HW(w.s)==='DEPOSITO')){sawHeaderPrev=true;break}
           if(/^(?:Inversi[oó]n Enlace Personal|Inversi[oó]n Enlace Negocios|INVERSION ENLACE PERSONAL|INVERSION ENLACE NEGOCIOS)\s*$/i.test(l.text.trim())){curAcct=acctInv;cur=null;break}
         }
       }
       for(const l of L){
         const t=l.text,ws=l.w;
-        if(ws[0]&&ws[0].s==='FECHA'&&ws.some(w=>w.s==='DEPOSITO')&&ws.some(w=>w.s==='RETIRO')&&ws.some(w=>w.s==='SALDO')){
+        if(isHdr(ws)){
           hdr={};
-          const fe=ws.find(w=>w.s==='FECHA');if(fe)hdr.FECHA=fe;
-          const de=ws.find(w=>w.s==='DEPOSITO');if(de)hdr.DEPOSITO=de;
-          const re=ws.find(w=>w.s==='RETIRO');if(re)hdr.RETIRO=re;
-          const sa=ws.find(w=>w.s==='SALDO');if(sa)hdr.SALDO=sa;
+          const fe=ws.find(w=>HW(w.s)==='FECHA');if(fe)hdr.FECHA=fe;
+          const de=ws.find(w=>HW(w.s)==='DEPOSITO');if(de)hdr.DEPOSITO=de;
+          const re=ws.find(w=>HW(w.s)==='RETIRO');if(re)hdr.RETIRO=re;
+          const sa=ws.find(w=>HW(w.s)==='SALDO');if(sa)hdr.SALDO=sa;
           inbody=true;cur=null;continue;
         }
         if(!hdr||!inbody)continue;
@@ -2557,7 +2587,7 @@ async function ocrFile(F,onProg){
         const tk=ocrToken(s);if(!tk)continue;
         // Normaliza los 0/l/1/5 que cayeron entre letras mayúsculas: DEP0SITO→DEPOSITO,
         // DEPÓSlTO→DEPÓSITO, RETlRO→RETIRO. No toca cifras ni palabras en minúscula.
-        const tkNorm=_ocrNorm(tk);
+        const tkNorm=_ocrDateFix(_ocrNorm(tk));
         items.push({x:wd.bbox.x0/OCR_SCALE,t:by/OCR_SCALE,w:(wd.bbox.x1-wd.bbox.x0)/OCR_SCALE,s:tkNorm,raw:s,f:'OCR',h:Math.round((wd.bbox.y1-wd.bbox.y0)/OCR_SCALE*10)/10,conf:wd.confidence})}}
     pg.items=items;pg.ocr=true;cv.width=cv.height=0;done++;onProg&&onProg(`Reconociendo ${F.name}: página ${done} de ${todo.length}`,done/todo.length);
   };
