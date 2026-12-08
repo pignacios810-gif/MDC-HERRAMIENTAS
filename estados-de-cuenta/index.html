@@ -160,7 +160,7 @@ details>summary{cursor:pointer;font-weight:600;font-size:.88rem;color:var(--acce
 
 <div class="page">
   <header>
-    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 08/12/2026, 16:00</div>
+    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 08/12/2026, 16:22</div>
     <div style="display:flex;align-items:flex-start;gap:12px;justify-content:space-between;flex-wrap:wrap;margin-top:6px">
       <h1 style="flex:1 1 auto">Extractor de Estados de Cuenta</h1>
       <button type="button" id="collapseAllBtn" title="Minimizar o expandir todos los pasos" aria-label="Minimizar o expandir todos los pasos">⇅ Minimizar todo</button>
@@ -511,14 +511,15 @@ const MP_COLS=['Fecha y hora','Descripción','Detalle adicional','ID de transacc
 
 /* ====================== Lectores dedicados por banco ====================== */
 // Palabras con posición a partir de los items de pdf.js (se parten los items con espacios)
-// Fecha pegada al concepto en una misma palabra: "02-MAR-26OFTALMOVISION",
+// Fecha pegada al concepto en una misma palabra: "02-MAR-26VENTAS",
 // "03-MAR-26MBAN0100…", "12/MAR/2026SPEI". Algunos estados (p. ej. Banorte) imprimen
 // la fecha sin espacio antes del concepto; el lector sólo reconoce la fecha si es una
 // palabra propia. Sólo aplica a palabras que EMPIEZAN con fecha completa con mes en
-// letras: año de 4 dígitos si sigue una letra; año de 2 dígitos si sigue una letra o
-// un dígito+letra (el OCR lee O→0 y S→5 al inicio del concepto).
+// letras: año de 4 dígitos (19xx o 20xx) si sigue una letra; año de 2 dígitos si sigue
+// una letra, o uno o dos dígitos y luego una letra (el OCR lee la O o la S del inicio
+// del concepto como 0, 5 o 50).
 const _MMM='ENE|FEB|MAR|ABR|MAY|JUN|JUL|AGO|SEP|OCT|NOV|DIC';
-const _GLUED_DATE=new RegExp(`^(\\d{1,2}[-/](?:${_MMM})[-/](?:\\d{4}(?=[A-Za-zÁÉÍÓÚÑáéíóúñ])|\\d{2}(?=[A-ZÁÉÍÓÚÑ]|\\d[A-ZÁÉÍÓÚÑ])))(.+)$`);
+const _GLUED_DATE=new RegExp(`^(\\d{1,2}[-/](?:${_MMM})[-/](?:(?:19|20)\\d{2}(?=[A-Za-zÁÉÍÓÚÑáéíóúñ])|\\d{2}(?=\\d{0,2}[A-ZÁÉÍÓÚÑ])))(.+)$`);
 function _gluedDateSplit(w){const m=_GLUED_DATE.exec(w);return m?[m[1],m[2]]:null}
 function pageWords(page){
   const out=[];
@@ -576,13 +577,17 @@ function _ocrNorm(s){
   return s;
 }
 // Ajustes de OCR al inicio de una fecha (sólo para texto que viene de OCR):
-// día con O/l en lugar de 0/1 ("O2-MAR-26" → "02-MAR-26") y concepto pegado que
-// empieza con una O leída como cero ("02-MAR-260FTALMOVISION" → "02-MAR-26OFTALMOVISION",
-// que pageWords ya sabe partir en fecha + concepto).
+// día con O/l en lugar de 0/1 ("O2-MAR-26" → "02-MAR-26"); concepto pegado que
+// empieza con una O leída como cero ("02-MAR-260RDEN…" → "02-MAR-26ORDEN…",
+// que pageWords ya sabe partir en fecha + concepto), y fecha con uno o dos dígitos
+// de más que el OCR sacó de la primera letra del concepto ("13-MAR-265",
+// "02-MAR-2650" → "13-MAR-26", "02-MAR-26"): si las cifras juntas no son un año
+// creíble de 4 dígitos (19xx o 20xx), se queda el año de 2 dígitos y lo demás se tira.
 function _ocrDateFix(s){
   if(!s||s.length<8) return s;
   s=s.replace(new RegExp(`^([0-9OoIl]{2})(?=[-/](?:${_MMM})[-/]\\d{2})`),d=>d.replace(/[Oo]/g,'0').replace(/[Il]/g,'1'));
   s=s.replace(new RegExp(`^(\\d{1,2}[-/](?:${_MMM})[-/](?:\\d{4}|\\d{2}))0(?=[A-ZÁÉÍÓÚÑ]{3})`),'$1O');
+  s=s.replace(new RegExp(`^(\\d{1,2}[-/](?:${_MMM})[-/])(\\d{3,4})$`),(m,a,y)=>/^(19|20)/.test(y)?m:a+y.slice(0,2));
   return s;
 }
 // firstText aplica la normalización OCR automáticamente cuando el PDF viene de OCR.
@@ -1319,9 +1324,11 @@ const BANORTE={id:'banorte',name:'Banorte',
       acctInv=newAcct({name:hasInvNegocios?'INVERSIÓN ENLACE NEGOCIOS':'INVERSIÓN ENLACE PERSONAL'});
       o.accounts.push(acctInv);
     }
-    // Período: "Del 01/Septiembre/2026 al 30/Septiembre/2026"
-    const mp=t1.match(/Del\s+(\d{2})\/(\w+)\/(\d{4})\s+al\s+(\d{2})\/(\w+)\/(\d{4})/i);
-    if(mp){const mo=BANORTE_MES_FULL[mp[5]];if(mo!=null)o.period={y:+mp[6],m:mo,txt:mp[0]}}
+    // Período: "Del 01/Septiembre/2026 al 30/Septiembre/2026". En los escaneados el OCR puede leer
+    // la diagonal como l, I, 1 o |, y los ceros y unos del año como O, l o I ("31/Marzol2026").
+    const _S='\\s*[\\/lI1|]\\s*',_N=x=>x.replace(/[Oo]/g,'0').replace(/[IiLl]/g,'1');
+    const mp=t1.match(new RegExp(`Del\\s+([0-9OoIl]{1,2})${_S}([A-Za-z]+?)${_S}([0-9OoIl]{4})\\s+al\\s+([0-9OoIl]{1,2})${_S}([A-Za-z]+?)${_S}([0-9OoIl]{4})`,'i'));
+    if(mp){const mo=BANORTE_MES_FULL[mp[5].charAt(0).toUpperCase()+mp[5].slice(1).toLowerCase()],y=+_N(mp[6]);if(mo!=null&&y>1990)o.period={y,m:mo,txt:mp[0]}}
     const mc=t1.match(/NO\. DE CLIENTE:\s*(\d+)/i);if(mc)o.cliente=mc[1];
     const mrfc=t1.match(/\bRFC:\s*([A-Z]{3,4}\d{6}[A-Z0-9]{3})\b/);if(mrfc)acct.rfc=mrfc[1];
     // Resumen Integral: "ENLACE GLOBAL PM C/INTERESES 0113207963 072 020 00113207963 1 ..."
@@ -1567,6 +1574,8 @@ const BANAMEX={id:'banamex',name:'Banamex',
   parse(pdf){
     const o={accounts:[],period:null,cliente:''};const acct=newAcct({});o.accounts.push(acct);
     const t1=firstText(pdf,2).replace(/\s+/g,' ');
+    // Nombre del titular de la carátula: su renglón se repite en el encabezado de cada hoja y se salta.
+    const titB=normName(titularFromPdf(pdf));
     // Período: "Del 1 al 31 de octubre del 2025" o "del 01 al 31 de octubre de 2025"
     const mesesLow=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
     const mp=t1.match(/[Dd]el\s*\d+\s*al\s*\d+\s*de\s+(\w+)\s+del?\s+(\d{4})/i);
@@ -1606,7 +1615,7 @@ const BANAMEX={id:'banamex',name:'Banamex',
         }
         if(!hdr||!inbody)continue;
         if(/^SALDO ANTERIOR\b/.test(t)){const a=ws.filter(w=>AMT_W.test(w.s));if(a.length&&acct.si==null)acct.si=amtVal(a[a.length-1].s);continue}
-        if(/^Página \d+ de \d+/.test(t)||/^Centro de Atenci/.test(t)||/^Ciudad de M.xico:/.test(t)||/^Otra ciudad/.test(t)||/^E\.U\.A\./.test(t)||/^Otro país/.test(t)||/^SONIA|^Estado de Cuenta|^SONIA MARTINEZ|^Suc\.|^AVENIDA|^SUPERMANZANA|^Detalle de Operaciones/.test(t))continue;
+        if(/^Página \d+ de \d+/.test(t)||/^Centro de Atenci/.test(t)||/^Ciudad de M.xico:/.test(t)||/^Otra ciudad/.test(t)||/^E\.U\.A\./.test(t)||/^Otro país/.test(t)||/^Estado de Cuenta|^Suc\.|^AVENIDA|^SUPERMANZANA|^Detalle de Operaciones/.test(t)||(titB.length>=8&&normName(t).startsWith(titB)))continue;
         const amts=ws.filter(w=>AMT_W.test(w.s)&&w.x1>hdr.RETIROS.x0-15);
         const rest=ws.filter(w=>!amts.includes(w));
         // Fila nueva: inicia con 2 dígitos + MMM
@@ -1712,7 +1721,20 @@ const AFIRME={id:'afirme',name:'Afirme',
   }};
 
 // clasifica una descripción en una categoría (para la hoja Composición y la columna Tipo)
-function bankTipo(bankId,desc,amt){
+// ¿Quien manda el dinero es el propio titular del estado? Reemplaza los nombres de clientes
+// que estaban escritos a mano en esta clasificación. Busca el nombre del titular (detectado en
+// la carátula) fuera del bloque BENEFICIARIO, que en un depósito siempre es el titular: coincide
+// si aparecen al menos 2 palabras significativas de su nombre, o "TRASPASO <iniciales>".
+const _TIT_STOP=/^(DE|DEL|LA|LAS|LOS|Y|SA|CV|RL|SAPI|SC|SOFOM|ENR|S|A|C|V)$/;
+function senderEsTitular(desc,tit){
+  const t=normName(tit);if(!t)return false;
+  const d=' '+normName(String(desc||'').replace(/BENEFICIARI[OA]\s*:?[\s\S]*?(?=\b(?:ORDENANTE|EMISOR|DEL CLIENTE|CUENTA|RFC|REFERENCIA|CLAVE|CONCEPTO|INSTITUCI\w*|HORA|HR)\b|$)/gi,' '))+' ';
+  const words=t.split(' ').filter(w=>w.length>=4&&!_TIT_STOP.test(w));
+  if(words.length>=2&&words.filter(w=>d.includes(' '+w+' ')).length>=2)return true;
+  const ini=t.split(' ').filter(w=>!_TIT_STOP.test(w)).map(w=>w[0]).join('');
+  return ini.length>=2&&(d.includes(' TRASPASO '+ini+' ')||d.includes(' '+ini+' TRASPASO '));
+}
+function bankTipo(bankId,desc,amt,tit){
   const u=String(desc||'').replace(/\n/g,' ').toUpperCase();
   if(bankId==='mp-saldos'){
     if(/^LIBERACI/.test(u))return 'Cobro con Mercado Pago (liberación de dinero)';
@@ -1727,7 +1749,7 @@ function bankTipo(bankId,desc,amt){
   if(bankId==='santander'){
     if(/^DEPOSITO EN EFECTIVO/.test(u))return 'Efectivo';
     if(/^DEPOSITO VENTAS DEL DIA/.test(u))return 'Ventas con terminal (afiliación)';
-    if(/HECTOR MU.?.?OZ|MU.?.?OZ CONTRERAS HECTOR|TRASPASO HMC|HMC TRASPASO|TRASPASO HECTOR|TRASPASO HM\b|HM CEDA|A HM HECTOR/.test(u))return 'Del mismo titular / traspaso propio';
+    if(senderEsTitular(desc,tit))return 'Del mismo titular / traspaso propio';
     if(/SOFOM/.test(u))return 'SPEI de SOFOM (posible crédito)';
     if(/DEVOLUCI/.test(u))return 'Devolución';
     if(/^ABONO TRANSFERENCIA SPEI/.test(u))return 'SPEI de terceros';
@@ -1736,7 +1758,7 @@ function bankTipo(bankId,desc,amt){
   }
   if(bankId==='banbajio'){
     if(/^DEPOSITO NEGOCIOS AFILIADOS/.test(u))return 'Ventas con terminal (TPV)';
-    if(/^DEP.SITO SPEI.*ORDENANTE:MULTIEVENTOS/.test(u))return 'SPEI del mismo titular (otra cuenta)';
+    if(/^DEP.SITO SPEI/.test(u)&&senderEsTitular(desc,tit))return 'SPEI del mismo titular (otra cuenta)';
     if(/PRESTAMO/.test(u))return 'SPEI con concepto "PRESTAMO"';
     if(/^DEP.SITO SPEI/.test(u))return 'SPEI de terceros';
     if(/^TRASPASO DE RECURSOS/.test(u))return 'Traspaso BanBajío de terceros';
@@ -1775,7 +1797,7 @@ function bankTipo(bankId,desc,amt){
   }
   if(bankId==='banregio'){
     if(/VENTAS TDC|AFILIAD/.test(u))return 'Ventas con terminal (TPV)';
-    if(/SPEI/.test(u)&&/HECTOR|MU.?.?OZ|HMC/.test(u))return 'SPEI del mismo titular';
+    if(/SPEI/.test(u)&&senderEsTitular(desc,tit))return 'SPEI del mismo titular';
     if(/SPEI/.test(u))return 'SPEI de terceros';
     if(/EFECTIVO/.test(u))return 'Efectivo';
     if(/COMISION|IVA/.test(u))return 'Devolución/ajuste';
@@ -2155,7 +2177,7 @@ const CLIP={id:'clip',name:'Clip',
     const t1=firstText(pdf,2).replace(/\s+/g,' ');
     const mcl=t1.match(/CLABE[:\s]+(\d{18})/i);if(mcl)acct.clabe=mcl[1];
     const mn=t1.match(/N[úu]mero de cuenta[:\s]+(\d{6,})/i);if(mn)acct.num=mn[1];
-    // Titular aparece en el header: "Brayan Armando Hernandez Ramon" seguido de "Número de cuenta:"
+    // El titular aparece en el encabezado, seguido de "Número de cuenta:"
     const mt=t1.match(/([A-ZÁÉÍÓÚÑ][A-Za-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][A-Za-záéíóúñ]+){2,4})\s+N[úu]mero de cuenta/);
     if(mt){acct.name='Cuenta Clip · '+mt[1];o.cliente=mt[1]}
     const mp=t1.match(/Per[íi]odo[:\s]+Del\s+(\d+)\s+al\s+(\d+)\s+de\s+(\w+)\s+(\d{4})/i);
@@ -2435,8 +2457,11 @@ function bankMesLabel(f){const p=f.parsed&&f.parsed.period;return p?`${MESL[p.m]
 function bankRows(f,c){
   const P=BANKS.find(b=>b.id===f.bank);const rows=[];const sep=c.descSep==='bar'?' | ':c.descSep==='sp'?' ':'\n';
   const mesLab=bankMesLabel(f);
+  // Titular de la carátula, para saber si un depósito viene del mismo dueño. Se calcula en cada
+  // llamada (sólo lee la página 1) porque el OCR cambia las páginas sin cambiar f.pdf.
+  const tit=f.pdf?titularFromPdf(f.pdf):'';
   for(const a of f.parsed.accounts) for(const r of a.rows){
-    const vals=[],num=[];const tipo=bankTipo(f.bank,r.desc,r.dep||r.ret||0);
+    const vals=[],num=[];const tipo=bankTipo(f.bank,r.desc,r.dep||r.ret||0,tit);
     c.cols.forEach(col=>{const k=col.key;
       if(k==='fecha'){vals.push(c.dates&&r.dtTxt?r.dtTxt:r.fecha);num.push(null)}
       else if(k==='desc'){vals.push(String(r.desc).split('\n').join(sep));num.push(null)}
@@ -2444,7 +2469,7 @@ function bankRows(f,c){
       else if(k==='cuenta'){vals.push(a.num);num.push(null)}
       else if(k==='mes'){vals.push(mesLab);num.push(null)}
       else if(k==='tipo'){vals.push(tipo);num.push(null)}
-      else if(k==='origen'){vals.push(f.ocr?(r.ocrFix==='derivado'?'OCR · importe deducido del saldo: revisar a ojo':r.ocrFix==='corregido'?'OCR · importe ajustado con el saldo':'OCR'):'Texto del PDF');num.push(null)}
+      else if(k==='origen'){let o=f.ocr?(r.ocrFix==='derivado'?'OCR · importe deducido del saldo: revisar a ojo':r.ocrFix==='corregido'?'OCR · importe ajustado con el saldo':'OCR'):'Texto del PDF';if(f.ocr&&r.ocrFecha)o+=' · año de la fecha tomado del período';vals.push(o);num.push(null)}
       else {vals.push(r[k+'S']||'');num.push(r[k])}});
     rows.push({page:r.page,vals,raw:vals.slice(),num,dt:r.dt||null,acct:a.num,mes:mesLab,tipo});
   }
@@ -2566,7 +2591,8 @@ async function ocrPool(onMsg){
 function ocrToken(s){
   let t=s.replace(/^[|\[\]()'"‘’“”«»_~—–]+|[|\[\]()'"‘’“”«»_~—–]+$/g,'');
   const amt=t.replace(/^\$/,'').replace(/[.,:;]$/,'');
-  if(/^\d{1,3}([.,]\d{3})*[.,]\d{2}$/.test(amt)){const d=amt.replace(/[.,]/g,'');return (t.startsWith('$')?'$':'')+Number(d.slice(0,-2)).toLocaleString('en-US')+'.'+d.slice(-2)}
+  // Importe: con separadores (también con . y , cambiados) o sin separador de miles, que el OCR a veces se come ("4320.18").
+  if(/^(\d{1,3}([.,]\d{3})*|[1-9]\d{3,8})[.,]\d{2}$/.test(amt)){const d=amt.replace(/[.,]/g,'');return (t.startsWith('$')?'$':'')+Number(d.slice(0,-2)).toLocaleString('en-US')+'.'+d.slice(-2)}
   if(/^[0-9OoQDIl|]{1,2}[-\/][A-Z0-9OoIl]{2,3}[-\/][0-9OoIl|]{4}$/.test(t)){const p=t.split(/([-\/])/);const dig=x=>x.replace(/[OoQD]/g,'0').replace(/[Il|]/g,'1');p[0]=dig(p[0]);p[4]=dig(p[4]);if(/^\d+$/.test(dig(p[2]))&&p[1]==='/')p[2]=dig(p[2]);else if(p[1]==='-'){const cand=p[2].toUpperCase().replace(/0/g,'O').replace(/1/g,'I').replace(/5/g,'S').replace(/8/g,'B');if(['ENE','FEB','MAR','ABR','MAY','JUN','JUL','AGO','SEP','OCT','NOV','DIC'].includes(cand))p[2]=cand}return p.join('')}
   if(/^[0-9OoIl]{2}$/.test(t)&&/\d/.test(t))return t.replace(/[Oo]/g,'0').replace(/[Il]/g,'1');
   return t;
@@ -2602,6 +2628,42 @@ function amtCands(v){const out=new Map();if(v==null||isNaN(v))return out;out.set
   for(let i=0;i<d.length;i++){for(const a of OCR_CONF[d[i]]||''){const nv=r2(+(d.slice(0,i)+a+d.slice(i+1))/100);if(!out.has(nv))out.set(nv,2)}
     if(d.length>3){const nv=r2(+(d.slice(0,i)+d.slice(i+1))/100);if(!out.has(nv))out.set(nv,3)}}
   return out}
+// OCR: año mal leído en la fecha de un movimiento (6→5: "17-MAR-25" en un estado de marzo
+// de 2026). Si la fecha queda fuera del período y con el año del período (o el anterior, para
+// los cortes que cruzan de diciembre a enero) cae dentro, se toma ese año. El período va del
+// primer día de dos meses antes del cierre hasta una semana después del cierre.
+// OCR: si el período no se pudo leer de la carátula (el OCR la leyó mal), se toma de las fechas de
+// los movimientos que traen su año impreso: el mes con más movimientos y, si el corte cruza de
+// mes, el mes siguiente cuando también tiene movimientos. Sin esto el archivo no tiene Mes y no
+// entra a la revisión de meses consecutivos.
+function periodFromRows(P){
+  const cnt=new Map();
+  for(const a of P.accounts)for(const r of a.rows){
+    if(!(r.dt instanceof Date)||isNaN(r.dt))continue;const f=String(r.fecha||''),y=r.dt.getUTCFullYear();
+    if(!(f.endsWith(String(y))||f.endsWith(String(y%100).padStart(2,'0'))))continue;
+    const k=y*12+r.dt.getUTCMonth();cnt.set(k,(cnt.get(k)||0)+1);
+  }
+  if(!cnt.size)return null;
+  let best=null;for(const [k,n] of cnt)if(!best||n>best[1])best=[k,n];
+  const fin=cnt.has(best[0]+1)?best[0]+1:best[0];
+  return {y:Math.floor(fin/12),m:fin%12,txt:'(tomado de las fechas de los movimientos)',fromRows:true};
+}
+function ocrFixYears(P){
+  const per=P&&P.period;if(!per||per.y==null||per.m==null||per.m<0)return 0;
+  const ini=Date.UTC(per.y,per.m-2,1),fin=Date.UTC(per.y,per.m+1,0)+7*864e5;let n=0;
+  for(const a of P.accounts)for(const r of a.rows){
+    if(!(r.dt instanceof Date)||isNaN(r.dt))continue;const t=r.dt.getTime();if(t>=ini&&t<=fin)continue;
+    const d=r.dt.getUTCDate(),m=r.dt.getUTCMonth(),y0=r.dt.getUTCFullYear();
+    const ok=[per.y,per.y-1].map(y=>Date.UTC(y,m,d)).filter(x=>x>=ini&&x<=fin&&new Date(x).getUTCDate()===d);
+    if(ok.length!==1)continue;
+    const nd=new Date(ok[0]),ny=nd.getUTCFullYear(),f=String(r.fecha||'');
+    r.dt=nd;r.dtTxt=ddmmyyyy(d,m,ny);
+    if(f.endsWith(String(y0)))r.fecha=f.slice(0,-4)+ny;
+    else if(f.endsWith(String(y0%100).padStart(2,'0')))r.fecha=f.slice(0,-2)+String(ny%100).padStart(2,'0');
+    r.ocrFecha=true;n++;
+  }
+  return n;
+}
 function repairChain(a){
   if(a.si==null||!a.rows.length)return {fixed:0,derived:0};
   let beam=new Map();for(const [v,c] of amtCands(a.si))beam.set(v,{c,bk:null});
@@ -2867,7 +2929,9 @@ function classify(F){
   const P=BANKS.find(b=>{try{return b.detect(pdf)}catch(e){return false}});
   if(P){try{F.parsed=P.parse(pdf)}catch(e){F.parsed=null;F.error=`Reconocí un estado de ${P.name}, pero falló la lectura: ${e.message||e}`}
     if(F.parsed&&!F.parsed.accounts.some(a=>a.rows.length))F.error=`Reconocí un estado de ${P.name}, pero no encontré movimientos en su detalle.`;
-    if(F.parsed&&F.ocr){F.ocrStats={fixed:0,derived:0};F.parsed.accounts.forEach(a=>{const r=repairChain(a);F.ocrStats.fixed+=r.fixed;F.ocrStats.derived+=r.derived;if(r.fail)F.ocrStats.fail=true})}
+    if(F.parsed&&F.ocr){F.ocrStats={fixed:0,derived:0};F.parsed.accounts.forEach(a=>{const r=repairChain(a);F.ocrStats.fixed+=r.fixed;F.ocrStats.derived+=r.derived;if(r.fail)F.ocrStats.fail=true});
+      if(!F.parsed.period){const p=periodFromRows(F.parsed);if(p)F.parsed.period=p}
+      F.ocrStats.fechas=ocrFixYears(F.parsed)}
     F.kind='bank';F.bank=P.id;F.sig='bank:'+P.id;return}
   let h=null;for(const pg of pdf.pages){h=detectHeader(pg);if(h)break}
   if(!h)F.error='No encontré una tabla de movimientos con encabezados reconocibles (Fecha, Descripción, Cargo, Abono, Saldo…).';
@@ -4198,7 +4262,7 @@ function titularFromPdf(pdf){
   if(!pdf||!pdf.pages) return '';
   // Sólo la primera página: el titular siempre está ahí. Si leemos más, el escáner
   // puede confundirse con razones sociales de BENEFICIARIOS que aparecen en el
-  // detalle (p. ej. "SOLUCIONES CANTABRIA SA DE CV" en un SPEI enviado).
+  // detalle (p. ej. la razón social del beneficiario de un SPEI enviado).
   const linesAll=[];       // cada entrada es un segmento visual (ya partido por gaps)
   for(const pg of pdf.pages.slice(0,1)){
     const lines=wordLines(pg);
