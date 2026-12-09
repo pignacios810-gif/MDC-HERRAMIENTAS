@@ -155,7 +155,7 @@ button{cursor:pointer}
   <p class="priv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Los archivos se leen dentro de tu navegador. No se suben ni se guardan en ningún servidor.</span></p>
 </div></section>
 <header class="top"><div class="top-in">
-  <div class="brand" title="Versión de la herramienta"><b>KYC Persona Física · F/0394</b><span>Sofimex, Institución de Garantías · Fiduciario · <b class="ver">Versión 05-dic-2026 (73)</b></span></div>
+  <div class="brand" title="Versión de la herramienta"><b>KYC Persona Física · F/0394</b><span>Sofimex, Institución de Garantías · Fiduciario · <b class="ver">Versión 09-dic-2026 (76)</b></span></div>
   <div class="meter"><div class="bar"><i id="barFill"></i></div><span id="meterTxt">0 de 0 campos</span></div>
   <div class="actions">
     <button class="btn primary" id="btnPdf" type="button">Descargar PDF lleno</button>
@@ -396,9 +396,13 @@ function val(f) {
 }
 const norm = s => String(s || "").normalize("NFC").replace(/\s+/g, " ").trim();
 const up = (f, s) => norm(s).toUpperCase();
-const money = n => "$" + Math.round(n).toLocaleString("en-US") + ".00";
+// Montos tal cual vienen, sin redondear: se conservan sus decimales (mínimo 2). 863254.4 → $863,254.40 · 347763.105 → $347,763.105
+// (solo se quita el ruido de cálculo de Excel, p. ej. 863254.4000000003)
+const money = n => { const r = Math.round(n * 1e6) / 1e6; let [i, d = ""] = r.toFixed(6).split("."); d = d.replace(/0+$/, ""); if (d.length < 2) d = d.padEnd(2, "0"); return "$" + Number(i).toLocaleString("en-US") + "." + d; };
 // Montos: acepta 336,702 · 336.702 · 940,305.12 · 940.305,12 (separador de miles con coma o punto)
-const parseAmt = v => { let t = String(v ?? "").replace(/[^\d.,]/g, ""); const m = t.match(/^(\d{1,3}(?:[.,]\d{3})+)(?:[.,](\d{1,2}))?$/); if (m) return parseFloat(m[1].replace(/[.,]/g, "") + (m[2] ? "." + m[2] : "")); const n = parseFloat(t.replace(/,/g, "")); return isFinite(n) ? n : NaN; };
+const parseAmt = v => { let t = String(v ?? "").replace(/[^\d.,]/g, "");
+  // Con coma y punto a la vez, el último es el punto decimal (347,763.105 → 347763.105)
+  if (/,/.test(t) && /\./.test(t)) { const lp = Math.max(t.lastIndexOf("."), t.lastIndexOf(",")), dec = t.slice(lp + 1); if (/^\d{1,6}$/.test(dec) && (t[lp] === "." ? !/\./.test(t.slice(0, lp)) : !/,/.test(t.slice(0, lp)))) { const n0 = parseFloat(t.slice(0, lp).replace(/[.,]/g, "") + "." + dec); if (isFinite(n0)) return n0; } } const m = t.match(/^(\d{1,3}(?:[.,]\d{3})+)(?:[.,](\d{1,2}))?$/); if (m) return parseFloat(m[1].replace(/[.,]/g, "") + (m[2] ? "." + m[2] : "")); const n = parseFloat(t.replace(/,/g, "")); return isFinite(n) ? n : NaN; };
 // Montos del cotizador (VP, Monto, Ventas mensuales, Importe máximo): menos de $1,000 es una lectura equivocada y se descarta
 const toMoney = v => { const n = parseAmt(v); return isFinite(n) && n >= 1000 ? money(n) : ""; };
 const cmp = s => norm(s).toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Z0-9@]/g, "");
@@ -1687,9 +1691,9 @@ derive(); save();
   const items = RULES.slice().sort((a, b) => 0).map(([lab, k]) => `<li><span class="ic ok">✓</span><span>${esc(lab)} → ${esc(BYK[k] ? BYK[k].l : k)}</span></li>`);
   items.push(`<li><span class="ic ok">✓</span><span>IDENTIFICACIÓN OFICIAL DEL CÓNYUGE → Identificación oficial del cónyuge</span></li>`);
   items.push(`<li><span class="ic ok">✓</span><span>ID ANTICIPA → número de contrato en sección IX</span></li>`);
-  items.push(`<li><span class="ic ok">✓</span><span>VP o VALOR PAGARÉ → Valor de los derechos al cobro e Importe máximo (redondeado, $0,000.00)</span></li>`);
-  items.push(`<li><span class="ic ok">✓</span><span>VP o VALOR PAGARÉ → Monto de la operación / contrato (redondeado)</span></li>`);
-  items.push(`<li><span class="ic ok">✓</span><span>VENTAS MENSUALES → Monto aproximado de movimientos mensuales (redondeado)</span></li>`);
+  items.push(`<li><span class="ic ok">✓</span><span>VP o VALOR PAGARÉ → Valor de los derechos al cobro e Importe máximo (tal cual, con sus decimales)</span></li>`);
+  items.push(`<li><span class="ic ok">✓</span><span>VP o VALOR PAGARÉ → Monto de la operación / contrato (tal cual, con sus decimales)</span></li>`);
+  items.push(`<li><span class="ic ok">✓</span><span>VENTAS MENSUALES → Monto aproximado de movimientos mensuales (tal cual, con sus decimales)</span></li>`);
   items.push(`<li><span class="ic ok">✓</span><span>Fuente principal de ingresos → siempre Negocio propio</span></li>`);
   items.push(`<li><span class="ic ok">✓</span><span>Nacionalidad → MEXICANA si es mujer, MEXICANO si es hombre</span></li>`);
   items.push(`<li><span class="ic ok">✓</span><span>RFC y CURP → solo de documentos a nombre de la titular</span></li>`);
