@@ -155,7 +155,7 @@ button{cursor:pointer}
   <p class="priv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Los archivos se leen dentro de tu navegador. No se suben ni se guardan en ningún servidor.</span></p>
 </div></section>
 <header class="top"><div class="top-in">
-  <div class="brand" title="Versión de la herramienta"><b>KYC Persona Física · F/0394</b><span>Sofimex, Institución de Garantías · Fiduciario · <b class="ver">Versión 09-dic-2026 (74)</b></span></div>
+  <div class="brand" title="Versión de la herramienta"><b>KYC Persona Física · F/0394</b><span>Sofimex, Institución de Garantías · Fiduciario · <b class="ver">Versión 09-dic-2026 (75)</b></span></div>
   <div class="meter"><div class="bar"><i id="barFill"></i></div><span id="meterTxt">0 de 0 campos</span></div>
   <div class="actions">
     <button class="btn primary" id="btnPdf" type="button">Descargar PDF lleno</button>
@@ -1169,7 +1169,8 @@ function localExtract(text) {
   if (mo) put("MONTO DE LA OPERACIÓN  CONTRATO", mo[1], "MONTO " + mo[1]);
   // «Ventas mensuales» tolerante a errores de OCR (mensuaies, rnensuales, VENTA5…); nunca «Meses ventas»
   const NUM = "(\\d{1,3}(?:(?:\\s*[.,]\\s*|\\s)\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d+)?)";
-  const vmRe = new RegExp("V[EÉ3]NT[AÁ4][S5]?\\s*(?:RN|[MN]{1,2})[A-Z0-9ÉÁ]{3,9}[^0-9\\n]{0,12}?\\$?\\s*" + NUM);
+  // «Ventas» tolerante a errores de OCR también en la primera letra y la T (ENIA, VENIAS, VEN1AS)
+  const vmRe = new RegExp("(?<![A-Z])V?[EÉ3]N[TI1L][IAÁ4]{1,2}[S5]?\\s*(?:RN|[MN]{1,2})[A-Z0-9ÉÁ]{3,9}[^0-9\\n]{0,12}?\\$?\\s*" + NUM);
   const vmFull = T0.split("\n").filter(l => !/MESES\s*V[EÉ3]NT/.test(l) && !/^RENGLON OCR/.test(l)).map(l => l.match(vmRe)).find(Boolean);
   const trVM = trAmt("VENTAS", vmFull && vmFull[1]);
   const vmLine = trVM ? ["VENTAS MENSUALES " + trVM, trVM] : vmFull;
@@ -1394,7 +1395,7 @@ async function ocrLocal(images, onProg) {
       // porque en la imagen completa el OCR a veces cambia un dígito (6 → 0) sobre celdas de color. Esta lectura manda
       try {
         const lns = r0.data.lines && r0.data.lines.length ? r0.data.lines : (r0.data.blocks || []).flatMap(b => (b.paragraphs || []).flatMap(p => p.lines || []));
-        const keyL = lns.filter(l => /^[^A-Z0-9]{0,3}(V\s*\.?\s*P\b|VALOR\s+(DE\s+|DEL\s+)?PAGAR|V[EÉ3]NT[AÁ4][S5]?\s*(RN|[MN]{1,2})[A-Z0-9]{3,9})/.test(normKeep(l.text || "")) && l.bbox);
+        const keyL = lns.filter(l => /^[^A-Z0-9]{0,3}(V\s*\.?\s*P\b|VALOR\s+(DE\s+|DEL\s+)?PAGAR|V?[EÉ3]N[TI1L][IAÁ4]{1,2}[S5]?\s*(RN|[MN]{1,2})[A-Z0-9]{3,9})/.test(normKeep(l.text || "")) && l.bbox);
         if (keyL.length) {
           await w.setParameters({ tessedit_pageseg_mode: "7" });
           // El renglón se recorta de la imagen ORIGINAL (sin el tratamiento de fondo), al doble de tamaño; el fondo de color se aclara con el canal más claro
