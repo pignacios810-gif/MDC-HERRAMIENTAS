@@ -155,7 +155,7 @@ button{cursor:pointer}
   <p class="priv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Los archivos se leen dentro de tu navegador. No se suben ni se guardan en ningún servidor.</span></p>
 </div></section>
 <header class="top"><div class="top-in">
-  <div class="brand" title="Versión de la herramienta"><b>KYC Persona Física · F/0394</b><span>Sofimex, Institución de Garantías · Fiduciario · <b class="ver">Versión 05-dic-2026 (73)</b></span></div>
+  <div class="brand" title="Versión de la herramienta"><b>KYC Persona Física · F/0394</b><span>Sofimex, Institución de Garantías · Fiduciario · <b class="ver">Versión 09-dic-2026 (74)</b></span></div>
   <div class="meter"><div class="bar"><i id="barFill"></i></div><span id="meterTxt">0 de 0 campos</span></div>
   <div class="actions">
     <button class="btn primary" id="btnPdf" type="button">Descargar PDF lleno</button>
@@ -1149,7 +1149,20 @@ function localExtract(text) {
   const mail = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/); if (mail) put("CORREO ELECTRÓNICO PERSONAL", mail[0].toLowerCase(), "Patrón de correo");
   const tel = T0.match(/(?:CEL(?:ULAR)?|TEL(?:[ÉE]FONO)?|MOVIL|MÓVIL)[^\d]{0,12}((?:\+?52\s*)?(?:\d[\s-]?){10})/); if (tel) put(/CEL|MOV|MÓV/.test(tel[0]) ? "CELULAR" : "PARTICULAR 1", tel[1].replace(/\D/g, "").slice(-10), tel[0].trim());
   const cp = T0.match(/C\.?\s?P\.?\s*:?\s*(\d{5})/); if (cp) put("C POSTAL", cp[1], cp[0]);
-  const vp = T0.match(/(?:^|[\n,"\s])(VP|V\.P\.|VALOR\s+PRESENTE|VALOR\s+(?:DE\s+|DEL\s+)?PAGAR[EÉ]S?)[\s:=$(),|"]{0,40}?(\d{1,3}(?:(?:\s*[.,]\s*|\s)\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d+)?)/);
+  // Renglones del cotizador releídos solos («RENGLON OCR VP:» / «RENGLON OCR VENTAS:»): su monto manda sobre la lectura de la imagen completa
+  // Se usa solo si todas las lecturas del renglón dan el mismo monto y tiene los mismos dígitos enteros que la lectura de la imagen completa
+  // (el OCR a veces cambia un dígito, 6 → 0; si sale un dígito de más, como el «$» leído como 5, se queda la lectura completa)
+  const trAmt = (kind, full) => {
+    const vals = T0.split("\n").map(l => l.match(new RegExp("^RENGLON OCR " + kind + ":(.*)$"))).filter(Boolean)
+      .map(m => { const n = m[1].match(/(\d{1,3}(?:(?:\s*[.,]\s*|\s)\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d+)?)/); return n && parseAmt(n[1]) >= 1000 ? n[1] : null; });
+    if (!vals.length || vals.some(v => !v) || new Set(vals.map(v => Math.round(parseAmt(v)))).size !== 1) return null;
+    const ent = v => String(v).replace(/[.,]\d{1,2}$/, "").replace(/\D/g, "").length;  // dígitos enteros tal como se leyeron (003,254 cuenta 6)
+    return !full || ent(full) === ent(vals[0]) ? vals[0] : null;
+  };
+  const VPRE = /(?:^|[\n,"\s])(VP|V\.P\.|VALOR\s+PRESENTE|VALOR\s+(?:DE\s+|DEL\s+)?PAGAR[EÉ]S?)[\s:=$(),|"]{0,40}?(\d{1,3}(?:(?:\s*[.,]\s*|\s)\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d+)?)/;
+  const vpFull = T0.split("\n").filter(l => !/^RENGLON OCR/.test(l)).join("\n").match(VPRE);
+  const trVP = trAmt("VP", vpFull && vpFull[2]);
+  const vp = trVP ? [null, "VP", trVP] : vpFull;
   if (vp) { put("VALOR_3", vp[2], vp[1].replace(/\s+/g, " ") + " " + vp[2]); put("IMPORTE MÁXIMO", vp[2], vp[1].replace(/\s+/g, " ") + " " + vp[2]); }
   // Renglón «Monto» exacto (no Monto mensual, Monto del crédito, etc.) y renglón «Ventas mensuales»
   const mo = T0.match(/(?:^|[\n\t,"|])[^A-Z0-9\n]{0,4}MONTO[^A-Z0-9\n]{0,8}(\d{1,3}(?:(?:\s*[.,]\s*|\s)\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d+)?)/);
@@ -1157,7 +1170,9 @@ function localExtract(text) {
   // «Ventas mensuales» tolerante a errores de OCR (mensuaies, rnensuales, VENTA5…); nunca «Meses ventas»
   const NUM = "(\\d{1,3}(?:(?:\\s*[.,]\\s*|\\s)\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d+)?)";
   const vmRe = new RegExp("V[EÉ3]NT[AÁ4][S5]?\\s*(?:RN|[MN]{1,2})[A-Z0-9ÉÁ]{3,9}[^0-9\\n]{0,12}?\\$?\\s*" + NUM);
-  const vmLine = T0.split("\n").filter(l => !/MESES\s*V[EÉ3]NT/.test(l)).map(l => l.match(vmRe)).find(Boolean);
+  const vmFull = T0.split("\n").filter(l => !/MESES\s*V[EÉ3]NT/.test(l) && !/^RENGLON OCR/.test(l)).map(l => l.match(vmRe)).find(Boolean);
+  const trVM = trAmt("VENTAS", vmFull && vmFull[1]);
+  const vmLine = trVM ? ["VENTAS MENSUALES " + trVM, trVM] : vmFull;
   const vm = vmLine ? [vmLine[0], vmLine[1].replace(/\s/g, "")] : null;
   if (vm) put("MONTO APROXIMADO DE MOVIMIENTOS MENSUALES", vm[1], "VENTAS MENSUALES " + vm[1]);
   // Reverso de la INE: zona de lectura mecánica (3 renglones con IDMEX…, fecha, APELLIDOS<<NOMBRES)
@@ -1375,6 +1390,32 @@ async function ocrLocal(images, onProg) {
       const cv0 = await prepOcr(images[i], 0);
       const r0 = await w.recognize(cv0);
       txt += "\n" + ocrLines(r0.data);
+      // Renglones clave del cotizador (VP / Valor Pagaré y Ventas mensuales): se vuelven a leer solos, recortados de la imagen,
+      // porque en la imagen completa el OCR a veces cambia un dígito (6 → 0) sobre celdas de color. Esta lectura manda
+      try {
+        const lns = r0.data.lines && r0.data.lines.length ? r0.data.lines : (r0.data.blocks || []).flatMap(b => (b.paragraphs || []).flatMap(p => p.lines || []));
+        const keyL = lns.filter(l => /^[^A-Z0-9]{0,3}(V\s*\.?\s*P\b|VALOR\s+(DE\s+|DEL\s+)?PAGAR|V[EÉ3]NT[AÁ4][S5]?\s*(RN|[MN]{1,2})[A-Z0-9]{3,9})/.test(normKeep(l.text || "")) && l.bbox);
+        if (keyL.length) {
+          await w.setParameters({ tessedit_pageseg_mode: "7" });
+          // El renglón se recorta de la imagen ORIGINAL (sin el tratamiento de fondo), al doble de tamaño; el fondo de color se aclara con el canal más claro
+          const bmp = await createImageBitmap(images[i]), sc0 = cv0.width / bmp.width;
+          for (const l of keyL.slice(0, 4)) {
+            const b = l.bbox, pad = (b.y1 - b.y0) * 0.35, y0 = Math.max(0, (b.y0 - pad) / sc0), y1 = Math.min(bmp.height, (b.y1 + pad) / sc0);
+            const kind = /^[^A-Z0-9]{0,3}(V\s*\.?\s*P\b|VALOR)/.test(normKeep(l.text || "")) ? "VP" : "VENTAS";
+            // Dos lecturas del mismo renglón (al doble y al triple de tamaño): solo se usan si coinciden
+            for (const z of [2, 3]) {
+              const c = document.createElement("canvas"); c.width = bmp.width * z; c.height = Math.max(1, Math.round((y1 - y0) * z));
+              const cx = c.getContext("2d"); cx.imageSmoothingQuality = "high"; cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
+              cx.drawImage(bmp, 0, y0, bmp.width, y1 - y0, 0, 0, c.width, c.height);
+              const im = cx.getImageData(0, 0, c.width, c.height), d = im.data;
+              for (let q = 0; q < d.length; q += 4) { const r = d[q], g = d[q + 1], bl = d[q + 2], mx = Math.max(r, g, bl), mn = Math.min(r, g, bl); const v = mx - mn > 35 ? mx : Math.round(0.299 * r + 0.587 * g + 0.114 * bl); d[q] = d[q + 1] = d[q + 2] = v; }
+              cx.putImageData(im, 0, 0);
+              const t = ((await w.recognize(c)).data.text || "").replace(/\s+/g, " ").trim();
+              txt += "\nRENGLON OCR " + kind + ": " + (t || "-");
+            }
+          }
+        }
+      } catch (e) { console.warn("Renglón OCR:", e); }
       await w.setParameters({ tessedit_pageseg_mode: "3" });
       const { data } = await w.recognize(await prepOcr(images[i], 0));
       txt += "\n" + ocrLines(data);
