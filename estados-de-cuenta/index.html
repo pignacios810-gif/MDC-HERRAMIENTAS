@@ -160,7 +160,7 @@ details>summary{cursor:pointer;font-weight:600;font-size:.88rem;color:var(--acce
 
 <div class="page">
   <header>
-    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 08/12/2026, 16:22</div>
+    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 14/12/2026, 09:17</div>
     <div style="display:flex;align-items:flex-start;gap:12px;justify-content:space-between;flex-wrap:wrap;margin-top:6px">
       <h1 style="flex:1 1 auto">Extractor de Estados de Cuenta</h1>
       <button type="button" id="collapseAllBtn" title="Minimizar o expandir todos los pasos" aria-label="Minimizar o expandir todos los pasos">⇅ Minimizar todo</button>
@@ -1902,6 +1902,10 @@ function bankTipo(bankId,desc,amt,tit){
     if(/^COMVTA|^IVA COMVTA|^COMISION|^IVA |^CGO\.|^COM MEMBRESIA|^RENTA DE EQUIPO/.test(u))return 'Comisión / IVA';
     return 'Otro';
   }
+  if(bankId==='amex'){
+    if(/^CARGO DE AMERICAN EXPRESS/.test(u))return 'Cargo de American Express (ajustes mayores que las ventas)';
+    return 'Ventas con tarjeta American Express (pago al establecimiento)';
+  }
   return 'Otro';
 }
 /* ---------- Inbursa (Banco Inbursa, PF/PM) ---------- */
@@ -2443,7 +2447,162 @@ const HSBC={id:'hsbc',name:'HSBC',
   }
 };
 
-const BANKS=[INBURSA,CLIP_REPORTE,CLIP,BILLPOCKET,HEYBANCO,BANREGIO,SANTANDER,MIFEL,MULTIVA,BANBAJIO,BBVA,AFIRME,BANAMEX_CORP,BANAMEX,BANORTE,SCOTIABANK,HSBC,MPSALDOS];
+/* ====================== American Express (estado del establecimiento) ======================
+   Estado que American Express (Global Merchant Services) manda al negocio que acepta sus
+   tarjetas. No es una cuenta de banco: trae las ventas agrupadas en "envíos" (lotes de la
+   terminal) y los pagos que Amex hizo a la cuenta bancaria del negocio, ya sin la tasa de
+   descuento, otras comisiones e IVA. Cada fila de la herramienta es un PAGO del "Resumen de
+   Pagos" (lo que llegó al banco ese día) con su monto neto en `dep`; del "Detalle" se arma el
+   concepto de cada pago: cuántos envíos, de qué fechas de venta y qué ajustes trae.
+   Las deducciones vienen con el signo menos al final ("1,234.56-"): se guardan en positivo y se
+   muestran como vienen. Si un pago sale negativo (ajustes mayores que las ventas), va a `ret`. */
+// El menos va al final del importe. En los escaneados el OCR lo puede leer como "=", "~", "_"
+// o una raya, o dejarlo separado por un espacio ("12.34 -"); todo eso cuenta como menos.
+const AMEX_A='(-?\\d{1,3}(?:,\\d{3})*\\.\\d{2}(?: ?[-=~_–—](?= |$))?)';
+const AMEX_D='(\\d{2}/\\d{2}/\\d{4})';
+const AMEX_SEIS=`${AMEX_A} ${AMEX_A} ${AMEX_A} ${AMEX_A} ${AMEX_A} ${AMEX_A}`;
+// El número de transacciones va como (\S{1,4}): en los escaneados el OCR lo lee mal ("o" por 0,
+// "Li" por 1); amexCnt lo arregla o lo toma de la suma de los envíos del detalle.
+const AMEX_PAGO=new RegExp(`^${AMEX_D} (\\d{5,}) (\\S{1,4}) ${AMEX_SEIS}$`);
+const AMEX_FPAGO=new RegExp(`^Fecha de Pago ${AMEX_D} (\\S{1,4}) ${AMEX_SEIS}$`,'i');
+const AMEX_ENVIO=new RegExp(`^(\\d{6,}) ${AMEX_D} (\\S{1,4}) ${AMEX_SEIS}$`);
+const AMEX_AJUSTE=new RegExp(`^Ajuste ${AMEX_D} ${AMEX_SEIS}$`,'i');
+const AMEX_REF=/^Referencia\s*:\s*(.+)$/i;
+const AMEX_TOTAL=new RegExp(`^Total (\\S{1,5}) ${AMEX_SEIS}$`,'i');
+// Importe con signo: "1,234.56-" o "-1,234.56" es negativo.
+const amexAmt=s=>{const t=String(s).replace(/\s+/g,'');const v=amtVal(t.replace(/[-=~_–—]/g,''));return /[-=~_–—]$|^-/.test(t)?-v:v};
+// Amex imprime la Ñ como "=" ("CA=ADA" es CAÑADA). Se regresa a Ñ sólo pegada a una letra
+// por la izquierda y seguida de letra, espacio o fin de texto.
+const amexN=s=>String(s||'').replace(/([A-ZÁÉÍÓÚ])=(?=[A-ZÁÉÍÓÚ]|\s|$)/g,'$1Ñ');
+const amexCnt=(s,otro)=>{const t=String(s||'').replace(/[oO]/g,'0').replace(/[lIi|]/g,'1');return /^\d+$/.test(t)?+t:(otro??null)};
+const amexFechaDt=s=>{const [d,m,y]=s.split('/').map(Number);return new Date(Date.UTC(y,m-1,d))};
+const AMEX={id:'amex',name:'American Express (establecimiento)',
+  cols:[['fecha','Fecha de pago','fecha'],['ref','Referencia del pago','texto'],['trans','Núm. de transacciones','texto'],
+        ['bruto','Monto total (ventas)','importe'],['cred','Total créditos','importe'],['tasa','Tasa de descuento','importe'],
+        ['otras','Otras comisiones','importe'],['iva','IVA','importe'],['dep','Monto neto (pago al banco)','importe'],
+        ['ret','Cargo neto (pago negativo)','importe'],['desc','Concepto','texto']],
+  extract:['fecha','ref','trans','bruto','cred','tasa','otras','iva','dep','desc'],
+  producer:/PDFlib|FIS Global/i,producerName:'PDFlib (sistema de estados de American Express)',
+  detect:pdf=>{
+    const t=firstText(pdf,2).replace(/\s+/g,' ');
+    return /GLOBAL MERCHANT SERVICES/i.test(t)&&/N[úu]mero de Establecimiento/i.test(t)
+      &&/(Resumen de su Estado|Detalle de su Estado de Cuenta|Resumen de Pagos)/i.test(t);
+  },
+  parse(pdf){
+    const o={accounts:[],period:null,cliente:''};
+    const acct=newAcct({name:'American Express'});acct.esEstablecimiento=true;o.accounts.push(acct);
+    // ---- Carátula: la columna derecha (desde la etiqueta "Fecha") trae los datos del
+    // establecimiento; la izquierda, el nombre y domicilio del negocio.
+    const L1=pdf.pages.length?wordLines(pdf.pages[0]):[];
+    const wFecha=L1.flatMap(l=>l.w).find(w=>/^Fecha$/i.test(w.s));
+    const xDer=wFecha?wFecha.x0-5:pdf.pages[0]?.w/2||300;
+    const izq=[],der=[];
+    for(const l of L1){
+      if(/Su estado de cuenta/i.test(l.text))break;
+      const wi=l.w.filter(w=>w.x0>=45&&w.x1<xDer),wd=l.w.filter(w=>w.x0>=xDer);
+      const ti=wi.map(w=>w.s).join(' ');
+      if(ti&&!/GLOBAL MERCHANT SERVICES|^P[áa]gina/i.test(ti))izq.push(ti);
+      if(wd.length)der.push(wd.map(w=>w.s).join(' '));
+    }
+    const sig=re=>{const i=der.findIndex(t=>re.test(t));return i>=0?(der[i].replace(re,'').trim()||der[i+1]||''):''};
+    const est=(sig(/^N[úu]mero de Establecimiento/i).match(/\d{3} \d{3} \d{3} \d(?!\d)/)||[''])[0];
+    const banco=(sig(/^N[úu]mero de Banco/i).match(/^(\d{3})\b/)||['',''])[1];
+    const suc=(sig(/^N[úu]mero de Sucursal/i).match(/^[X\d]{4,}$/i)||[''])[0];
+    const rfc=(sig(/^Registro Federal de Causantes:?/i).match(/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/)||[''])[0];
+    acct.num=est;acct.rfc=rfc;acct.banco=banco;acct.sucursal=suc;
+    // "RAZÓN SOCIAL SA DE CV / CALLE 123" puede venir partido en dos renglones.
+    const bloque=izq.join(' ');
+    o.cliente=amexN(bloque.includes(' / ')?bloque.split(' / ')[0]:(izq[0]||'')).trim();
+    acct.name='American Express · Establecimiento '+(est||'(sin número)')+(banco?` · paga a ${bankFromClabe(banco)||'banco'} (${banco})`:'');
+    // Período: "Su estado de cuenta del 1 Noviembre 2026 al 30 Noviembre 2026"
+    const t1=L1.map(l=>l.text).join(' ');
+    const mp=t1.match(/estado de cuenta del\s+(\d{1,2})\s+([A-Za-zÁÉÍÓÚáéíóú]+)\s+(\d{4})\s+al\s+(\d{1,2})\s+([A-Za-zÁÉÍÓÚáéíóú]+)\s+(\d{4})/i);
+    if(mp){const mo=MESES_L.indexOf(mp[5].normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase());
+      if(mo>=0)o.period={y:+mp[6],m:mo,txt:mp[0].replace(/^estado de cuenta /i,'')}}
+    const mTot=t1.match(/Monto Total Pagado\s+(-?[\d,]+\.\d{2}-?)/i);
+    const totPagado=mTot?amexAmt(mTot[1]):null;
+    // ---- Detalle: envíos y ajustes de cada "Fecha de Pago", para el concepto de cada pago.
+    const grupos={};let actual=null,ultimo=null,nPagosDet=0;
+    for(const pg of pdf.pages.slice(1)){
+      for(const l of wordLines(pg)){
+        const t=l.text.replace(/\s+/g,' ').trim();let m;
+        if(!actual)actual={env:0,trans:0,seMal:false,ventas:[],ajustes:[]};
+        if((m=t.match(AMEX_ENVIO))){const c=amexCnt(m[3],null);if(c==null)actual.seMal=true;else actual.trans+=c;
+          actual.env++;actual.ventas.push(m[2]);ultimo=null;continue}
+        if((m=t.match(AMEX_AJUSTE))){ultimo={fecha:m[1],ref:''};actual.ajustes.push(ultimo);continue}
+        if((m=t.match(AMEX_REF))&&ultimo){ultimo.ref=m[1].trim();ultimo=null;continue}
+        if((m=t.match(AMEX_FPAGO))){const g=grupos[m[1]]||(grupos[m[1]]={env:0,trans:0,fp:0,fpMal:false,seMal:false,ventas:[],ajustes:[]});
+          const c=amexCnt(m[2],null);if(c==null)g.fpMal=true;else g.fp+=c;if(actual.seMal)g.seMal=true;
+          g.env+=actual.env;g.trans+=actual.trans;g.ventas.push(...actual.ventas);g.ajustes.push(...actual.ajustes);
+          nPagosDet++;actual=null;ultimo=null;continue}
+      }
+    }
+    // ---- Resumen de Pagos: una fila por pago.
+    const fila=(pgN,fecha,ref,trans,v,sRaw,w)=>{
+      const [bruto,cred,tasa,otras,iva,neto]=v;
+      // Para mostrar: el menos como viene en el PDF ("12.34=" o "12.34 -" del OCR quedan "12.34-").
+      const s=sRaw.map(x=>String(x).replace(/\s+/g,'').replace(/[=~_–—]$/,'-'));
+      const g=grupos[fecha];let desc=neto<0?'Cargo de American Express':'Pago de American Express';
+      if(g){const vs=g.ventas.map(amexFechaDt).sort((a,b)=>a-b),f2=d=>ddmmyyyy(d.getUTCDate(),d.getUTCMonth(),d.getUTCFullYear());
+        const partes=[];
+        if(g.env)partes.push(`${g.env} envío${g.env===1?'':'s'} con ventas ${vs.length&&+vs[0]!==+vs[vs.length-1]?`del ${f2(vs[0])} al ${f2(vs[vs.length-1])}`:`del ${f2(vs[0])}`}`);
+        if(g.ajustes.length){const refs=[...new Set(g.ajustes.map(a=>a.ref).filter(Boolean))];
+          partes.push(`${g.ajustes.length} ajuste${g.ajustes.length===1?'':'s'}${refs.length?' ('+refs.join(', ')+')':''}`)}
+        if(partes.length)desc+=': '+partes.join(' y ')}
+      // Número de transacciones: el del Resumen de Pagos, salvo que el renglón "Fecha de Pago" del
+      // detalle y la suma de sus envíos coincidan entre sí y no con él (en escaneados el OCR lee
+      // a veces "11" como "1"). Gana el valor en que coinciden dos de las tres fuentes.
+      // Si no coinciden dos, se guardan las opciones y al final se escoge la combinación que
+      // cuadra con el total de transacciones impreso.
+      const rp=amexCnt(trans,null),fp=g&&!g.fpMal?g.fp:null,se=g&&!g.seMal?g.trans:null;
+      let nTr,cands=null;
+      if(rp!=null&&(rp===fp||rp===se))nTr=rp;
+      else if(fp!=null&&fp===se)nTr=fp;
+      else{cands=[...new Set([rp,fp,se].filter(x=>x!=null))];nTr=cands.length?cands[0]:null;if(cands.length<2)cands=null}
+      const dt=amexFechaDt(fecha);
+      const row={page:pgN,fecha,day:dt.getUTCDate(),ref,trans:nTr,transS:nTr==null?String(trans):String(nTr),_cands:cands,
+        bruto:Math.abs(bruto),brutoS:s[0],cred:Math.abs(cred),credS:s[1],tasa:Math.abs(tasa),tasaS:s[2],
+        otras:Math.abs(otras),otrasS:s[3],iva:Math.abs(iva),ivaS:s[4],
+        dep:neto>=0?neto:null,depS:neto>=0?s[5]:'',ret:neto<0?-neto:null,retS:neto<0?s[5]:'',
+        desc,saldo:null,saldoS:'',dtTxt:fecha,dt};
+      acct.rows.push(row);
+      const mw=w&&w.find(x=>x.s===sRaw[5]);if(mw)addAmt(acct,mw,neto>=0?'DEPOSITO':'RETIRO',pgN);
+    };
+    for(const pg of pdf.pages){
+      for(const l of wordLines(pg)){
+        const t=l.text.replace(/\s+/g,' ').trim();const m=t.match(AMEX_PAGO);
+        if(m)fila(pg.n,m[1],m[2],m[3],m.slice(4,10).map(amexAmt),m.slice(4,10),l.w);
+      }
+    }
+    // Sin "Resumen de Pagos" (PDF incompleto): las filas salen de las "Fecha de Pago" del detalle.
+    if(!acct.rows.length){
+      for(const pg of pdf.pages.slice(1))for(const l of wordLines(pg)){
+        const t=l.text.replace(/\s+/g,' ').trim();const m=t.match(AMEX_FPAGO);
+        if(m)fila(pg.n,m[1],'',m[2],m.slice(3,9).map(amexAmt),m.slice(3,9),l.w);
+      }
+    }
+    // Número de transacciones dudoso (sólo pasa en escaneados): se prueba cada combinación de las
+    // opciones y se usa la única que suma el total impreso (carátula o último renglón "Total").
+    let totTr=null;{const m=t1.match(/N[úu]mero de Transacciones\s+(\S+)/i);if(m)totTr=amexCnt(m[1],null)}
+    if(totTr==null)for(const pg of pdf.pages)for(const l of wordLines(pg)){const m=l.text.replace(/\s+/g,' ').trim().match(AMEX_TOTAL);
+      if(m&&amexCnt(m[1],null)!=null)totTr=amexCnt(m[1],null)}
+    const dud=acct.rows.filter(r=>r._cands);
+    if(totTr!=null&&dud.length&&dud.length<=6){
+      const fijo=acct.rows.filter(r=>!r._cands).reduce((s,r)=>s+(r.trans||0),0),sols=[];
+      const prueba=(i,suma,sel)=>{if(i===dud.length){if(suma===totTr)sols.push(sel.slice());return}
+        for(const c of dud[i]._cands){sel.push(c);prueba(i+1,suma+c,sel);sel.pop()}};
+      prueba(0,fijo,[]);
+      if(sols.length===1)dud.forEach((r,i)=>{r.trans=sols[0][i];r.transS=String(sols[0][i])});
+    }
+    acct.rows.forEach(r=>delete r._cands);
+    // Totales para la verificación: lo pagado impreso en la carátula. Si hay pagos negativos,
+    // el impreso es neto; se separa en depósitos y cargos para comparar contra las filas.
+    if(totPagado!=null){const neg=r2(acct.rows.reduce((s,r)=>s+(r.ret||0),0));acct.tdep=r2(totPagado+neg);acct.tret=neg||null}
+    if(nPagosDet)acct.nmov=nPagosDet;
+    return o;
+  }};
+
+const BANKS=[AMEX,INBURSA,CLIP_REPORTE,CLIP,BILLPOCKET,HEYBANCO,BANREGIO,SANTANDER,MIFEL,MULTIVA,BANBAJIO,BBVA,AFIRME,BANAMEX_CORP,BANAMEX,BANORTE,SCOTIABANK,HSBC,MPSALDOS];
 function bankCfg(P){
   const cols=P.cols.map(([k,orig,type])=>({key:k,orig,name:orig,extract:P.extract.includes(k),type}));
   // columnas auxiliares para análisis (análisis, no vienen en el estado)
@@ -3302,7 +3461,8 @@ function titCheckFile(f, exp){
   const accts=f.parsed.accounts;
   // Juntar todas las CLABEs/cuentas/nombres del archivo (puede tener varias cuentas)
   const clabes=accts.map(a=>titNormClabe(a.clabe)).filter(x=>x.length>=10);
-  const cuentas=accts.map(a=>titNormCuenta(a.num)).filter(x=>x.length>=6);
+  // El número de establecimiento de American Express no es una cuenta de banco: no se compara.
+  const cuentas=accts.filter(a=>!a.esEstablecimiento).map(a=>titNormCuenta(a.num)).filter(x=>x.length>=6);
   const nombres=[];
   // Preferir el titular real extraído del PDF (razón social o nombre de persona),
   // porque f.parsed.cliente en BBVA es el No. de Cliente y a.name es la etiqueta
