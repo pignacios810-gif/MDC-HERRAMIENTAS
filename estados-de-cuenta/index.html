@@ -160,7 +160,7 @@ details>summary{cursor:pointer;font-weight:600;font-size:.88rem;color:var(--acce
 
 <div class="page">
   <header>
-    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 14/12/2026, 09:17</div>
+    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 16/12/2026, 11:42</div>
     <div style="display:flex;align-items:flex-start;gap:12px;justify-content:space-between;flex-wrap:wrap;margin-top:6px">
       <h1 style="flex:1 1 auto">Extractor de Estados de Cuenta</h1>
       <button type="button" id="collapseAllBtn" title="Minimizar o expandir todos los pasos" aria-label="Minimizar o expandir todos los pasos">⇅ Minimizar todo</button>
@@ -1906,6 +1906,13 @@ function bankTipo(bankId,desc,amt,tit){
     if(/^CARGO DE AMERICAN EXPRESS/.test(u))return 'Cargo de American Express (ajustes mayores que las ventas)';
     return 'Ventas con tarjeta American Express (pago al establecimiento)';
   }
+  if(bankId==='mp-ventas'){
+    if(/DEVOLUCI/.test(u))return 'Devolución de Mercado Pago';
+    if(/CONTRACARGO/.test(u))return 'Contracargo de Mercado Pago';
+    if(/CR[EÉ]DITO/.test(u))return 'Ventas con tarjeta de crédito (Mercado Pago)';
+    if(/D[EÉ]BITO/.test(u))return 'Ventas con tarjeta de débito (Mercado Pago)';
+    return 'Cobros con Mercado Pago';
+  }
   return 'Otro';
 }
 /* ---------- Inbursa (Banco Inbursa, PF/PM) ---------- */
@@ -2602,7 +2609,271 @@ const AMEX={id:'amex',name:'American Express (establecimiento)',
     return o;
   }};
 
-const BANKS=[AMEX,INBURSA,CLIP_REPORTE,CLIP,BILLPOCKET,HEYBANCO,BANREGIO,SANTANDER,MIFEL,MULTIVA,BANBAJIO,BBVA,AFIRME,BANAMEX_CORP,BANAMEX,BANORTE,SCOTIABANK,HSBC,MPSALDOS];
+/* ---------- Mercado Pago · Resumen de ventas (cobros) ----------
+   Reporte "RESUMEN DE VENTAS" que el negocio baja de Mercado Pago con los cobros del período: una
+   fila por cobro con fecha y hora de aprobación, fecha de liberación, tipo del movimiento, ID,
+   sucursal, medio de cobro, medio de pago, valor bruto, tasas y valor neto. Cada cobro ocupa tres
+   renglones y las fechas pueden venir en piezas ("01" "-" "10" "-" "2026"), así que se arma por
+   columnas con la x del encabezado de la tabla. El neto va a `dep`; un neto negativo (devolución o
+   contracargo) va a `ret`. La primera hoja trae nombre, RFC/CURP, período y totales; si viene como
+   imagen se lee con OCR antes de leer el archivo (mpvEncabezado). */
+const MPV_FECHA=/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/, MPV_HORA=/^\d{2}:\d{2}:\d{2}$/;
+const MPV_MES={ene:0,feb:1,mar:2,abr:3,may:4,jun:5,jul:6,ago:7,sep:8,oct:9,nov:10,dic:11};
+// Dígitos que el OCR confunde con letras (sólo para fechas, horas e ID).
+const mpvDig=s=>String(s||'').replace(/[OoQD]/g,'0').replace(/[Il|]/g,'1').replace(/[Ss]/g,'5');
+// Importe: "$618.40", "-$17.87", "$1,866.25". En OCR el "$" puede salir como "S".
+const MPV_IMP=/^([-–—]?)\$?([-–—]?)(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})$/;
+function mpvImp(s){
+  const t=String(s||'').replace(/\s+/g,'').replace(/^([-–—]?)S(?=[-–—]?\d)/,'$1$');
+  const m=t.match(MPV_IMP);if(!m)return null;
+  const neg=!!(m[1]||m[2]);
+  return {v:+(m[3].replace(/,/g,'')+'.'+m[4]),neg,s:(neg?'-':'')+'$'+m[3]+'.'+m[4]};
+}
+// OCR: lecturas posibles de un importe. Además de la leída, si no trae "$" y empieza con 5 u 8,
+// la misma cifra sin ese primer dígito (el OCR lee el "$" como 5 o como 8).
+function mpvOpciones(a){
+  const out=[{v:a.v,c:0}];
+  const d=a.raw.replace(/[^\d]/g,'');
+  if(!/\$/.test(a.raw)&&d.length>=4&&/^[58]/.test(d))out.push({v:+(d.slice(1,-2)+'.'+d.slice(-2)),c:1});
+  return out;
+}
+// OCR: si bruto − tasas no da el neto, se prueban las lecturas parecidas de cada importe (un dígito
+// confundido o de más, amtCands, y el "$" leído como 5 u 8) y se queda la combinación que cuadra con
+// menos cambios. Si hay empate, gana la que tiene las tasas que da la tasa del reporte (mpvTasasRep;
+// sin ella, la proporción tasas/bruto de los cobros que sí cuadraron). Si sigue el empate, se cambia la
+// cifra que el OCR leyó con menos confianza; si ninguna está claramente peor leída, no se toca.
+function mpvCuadre(b,t,n,tasasRep,proporciones){
+  if(!b||!n)return null;
+  const op=a=>{const m=new Map(amtCands(a.v));for(const x of mpvOpciones(a))if(!m.has(x.v)||m.get(x.v)>x.c)m.set(x.v,x.c);return m};
+  const B=op(b),T=t?op(t):new Map([[0,0]]),N=op(n),sol=[];
+  for(const [bv,bc] of B)for(const [tv,tc] of T){const nv=r2(bv-tv);if(!N.has(nv))continue;
+    const usual=!t||bv<=0?true:tasasRep&&tasasRep.length?tasasRep.some(r=>Math.abs(Math.round(bv*r*100)/100-tv)<0.001)
+      :!proporciones||!proporciones.length||proporciones.some(q=>Math.abs(tv/bv-q)<=0.0006);
+    const conf=(bv!==b.v?(b.conf??100):0)+(t&&tv!==t.v?(t.conf??100):0)+(nv!==n.v?(n.conf??100):0);
+    sol.push({b:bv,t:tv,n:nv,c:bc+tc+N.get(nv)+(usual?0:1.5),conf})}
+  if(!sol.length)return null;
+  const min=Math.min(...sol.map(s=>s.c)),mejores=sol.filter(s=>Math.abs(s.c-min)<1e-9).sort((x,y)=>x.conf-y.conf);
+  if(mejores.length===1)return mejores[0];
+  return mejores[1].conf-mejores[0].conf>=3?mejores[0]:null;
+}
+// Tasa exacta del reporte: la que, con el bruto × tasa redondeado a centavos, da las tasas impresas
+// en más cobros de los que cuadraron. Se buscan hasta dos (crédito y débito pueden tener planes distintos).
+function mpvTasasRep(pares){
+  const out=[];let resto=pares.filter(p=>p.b>0&&p.t>0);
+  const da=(p,r)=>Math.abs(Math.round(p.b*r*100)/100-p.t)<0.001;
+  for(let k=0;k<2&&resto.length>=5;k++){
+    const qs=resto.map(p=>p.t/p.b).sort((a,b)=>a-b),med=qs[Math.floor(qs.length/2)];let mejor=null;
+    for(let i=-600;i<=600;i++){const r=med+i*1e-6;let c=0;for(const p of resto)if(da(p,r))c++;if(!mejor||c>mejor.c)mejor={r,c}}
+    if(mejor.c<Math.max(5,resto.length*0.3))break;
+    out.push(mejor.r);resto=resto.filter(p=>!da(p,mejor.r));
+  }
+  return out;
+}
+// Encabezados de la tabla en una página (cada día empieza con el suyo): x de cada columna.
+function mpvEncTabla(ws){
+  const hs=[];
+  for(const w of ws){
+    if(!/^aprobaci.n$/i.test(w.s))continue;
+    const z=ws.filter(x=>Math.abs(x.t-w.t)<=14);
+    const de=re=>z.filter(x=>re.test(x.s)).sort((a,b)=>a.x0-b.x0);
+    const lib=de(/^liberaci.n$/i)[0],tipo=de(/^(Tipo|movimiento)$/i)[0],suc=de(/^Sucursal$/i)[0],
+          med=de(/^Medio$/i),bt=de(/^(bruto|tasas)$/i),neto=de(/^neto$/i)[0];
+    if(!lib||!tipo||!neto||med.length<2)continue;
+    hs.push({t0:Math.min(...z.map(x=>x.t))-5,t1:Math.max(...z.map(x=>x.t))+5,
+      b:lib.x0-6,c:tipo.x0-6,d:(suc?suc.x0:(tipo.x0+med[0].x0)/2)-6,e:med[0].x0-6,f:med[1].x0-6,
+      amt:bt.length?(Math.max(...bt.map(x=>x.x1))+neto.x1)/2:neto.x0-10});
+  }
+  return hs;
+}
+// Sin encabezado en todo el archivo: proporciones del reporte visto (hoja carta).
+const mpvEncDefault=pw=>({t0:-1,t1:-1,b:pw*0.154,c:pw*0.26,d:pw*0.385,e:pw*0.461,f:pw*0.544,amt:pw*0.891});
+// Agrupa palabras en renglones (por t) y une cada renglón con sep.
+function mpvRenglones(ws,sep,tol){
+  const s=[...ws].sort((a,b)=>a.t-b.t||a.x0-b.x0),L=[];
+  for(const w of s){const l=L[L.length-1];if(l&&Math.abs(l.t-w.t)<tol)l.w.push(w);else L.push({t:w.t,w:[w]})}
+  return L.map(l=>({t:l.t,s:l.w.sort((a,b)=>a.x0-b.x0).map(w=>w.s).join(sep)}));
+}
+// Encabezado de la primera hoja: nombre, RFC/CURP, período, filtros y totales.
+function mpvCaratula(pg,hasta){
+  const ws=pageWords(pg).filter(w=>w.t<hasta),out={};
+  const der=mpvRenglones(ws.filter(w=>w.x0>=pg.w*0.42),' ',4).map(l=>l.s.trim());
+  const iT=der.findIndex(s=>/RESUMEN/i.test(s)&&/VENTAS/i.test(s));
+  const etiqueta=/RFC|CURP|Periodo|Sucursal|Colaborador|Medios? de/i;
+  if(iT>=0&&der[iT+1]&&!etiqueta.test(der[iT+1]))out.nombre=der[iT+1];
+  else{const iR=der.findIndex(s=>/RFC|CURP/i.test(s));if(iR>0&&!/RESUMEN/i.test(der[iR-1])&&!etiqueta.test(der[iR-1]))out.nombre=der[iR-1]}
+  const txt=mpvRenglones(ws,' ',4).map(l=>l.s).join('\n');
+  const mr=txt.match(/RFC\s*\/?\s*CURP\s*:?\s*([A-ZÑ&0-9]{10,18})/i);if(mr)out.rfc=mr[1].toUpperCase();
+  // El mes puede salir del OCR con un cero o un uno en lugar de letra ("01/0ct/2026").
+  const mesDe=s=>MPV_MES[s.toLowerCase().replace(/0/g,'o').replace(/1/g,'i').replace(/5/g,'s')];
+  const mp=txt.match(/Per[ií]odo:?\s*(\d{1,2})\s*\/\s*([A-Za-z0-9]{3})\s*\/\s*(\d{4})[^\n]*?\bal\s*(\d{1,2})\s*\/\s*([A-Za-z0-9]{3})\s*\/\s*(\d{4})/i);
+  if(mp){const m=mesDe(mp[5]),m0=mesDe(mp[2]),ab=Object.keys(MPV_MES);
+    if(m!=null)out.period={y:+mp[6],m,txt:`del ${mp[1]}/${m0!=null?ab[m0]:mp[2]}/${mp[3]} al ${mp[4]}/${ab[m]}/${mp[6]}`}}
+  const fil=[];for(const [et,re] of [['Sucursal',/Sucursal:\s*(.+?)(?=\s+Colaborador:|$)/im],['Colaborador',/Colaborador:\s*(.+?)$/im],
+    ['Medios de cobro',/Medios de cobro:\s*(.+?)$/im],['Medios de pago',/Medios de pago:\s*(.+?)$/im]]){const m=txt.match(re);if(m)fil.push([et,m[1].trim()])}
+  out.filtros=fil;
+  // Totales: cada etiqueta con el importe más cercano a su derecha, en el mismo renglón (±8 pt).
+  const imps=ws.map(w=>({w,a:mpvImp(w.s)})).filter(x=>x.a);
+  const de=(clave,re)=>{const l=ws.find(w=>re.test(w.s));if(!l)return;
+    const c=imps.filter(x=>Math.abs(x.w.t-l.t)<=8&&x.w.x0>l.x1).sort((a,b)=>a.w.x0-b.w.x0)[0];
+    if(c)out[clave]=c.a.v};
+  de('brutas',/^brutas:?$/i);de('tasas',/^Tasas:?$/i);de('netas',/^netas:?$/i);de('devol',/^Devoluciones:?$/i);
+  de('contra',/^Contracargos:?$/i);de('point',/^Point:?$/i);de('credito',/^Cr.dito:?$/i);de('debito',/^D.bito:?$/i);
+  return out;
+}
+// Importes de un cobro con lo que muestra la tabla: el neto positivo es depósito y el negativo, cargo.
+function mpvImportes(row,bruto,tasas,neto){
+  const f$=v=>(v<0?'-':'')+'$'+fmtAmt(Math.abs(v));
+  Object.assign(row,{bruto,brutoS:bruto==null?'':f$(bruto),tasas,tasasS:tasas==null?'':'-'+f$(tasas),
+    dep:neto!=null&&neto>=0?neto:null,depS:neto!=null&&neto>=0?f$(neto):'',
+    ret:neto!=null&&neto<0?-neto:null,retS:neto!=null&&neto<0?f$(neto):''});
+}
+const MP_VENTAS={id:'mp-ventas',name:'Mercado Pago (resumen de ventas)',
+  cols:[['fecha','Fecha de aprobación','fecha'],['hora','Hora','texto'],['lib','Fecha de liberación','texto'],
+        ['tipomov','Tipo del movimiento','texto'],['ref','ID de la operación','texto'],['suc','Sucursal','texto'],
+        ['cobro','Medio de cobro','texto'],['medio','Medio de pago','texto'],['bruto','Valor bruto','importe'],
+        ['tasas','Tasas','importe'],['dep','Valor neto','importe'],['ret','Cargo (devolución o contracargo)','importe'],
+        ['desc','Concepto','texto']],
+  extract:['fecha','hora','lib','tipomov','ref','suc','cobro','medio','bruto','tasas','dep','desc'],
+  producer:/openhtmltopdf/i,producerName:'openhtmltopdf.com (generador habitual de Mercado Pago)',
+  detect:pdf=>{
+    const t=pdf.pages.slice(0,3).map(p=>p.items.map(i=>i.s).join(' ')).join(' ');
+    if(!(/aprobaci.n/i.test(t)&&/liberaci.n/i.test(t)&&/Valor\s*neto/i.test(t)&&/\bMedio\b/i.test(t)))return false;
+    return /Mercado\s*Pago|MP\s*Agregador|mercadopago|RESUMEN DE VENTAS/i.test(pdf.pages.map(p=>p.items.map(i=>i.s).join(' ')).join(' '));
+  },
+  parse(pdf){
+    const o={accounts:[],period:null,cliente:''};
+    const acct=newAcct({name:'Mercado Pago · Resumen de ventas'});o.accounts.push(acct);
+    const hojas=pdf.pages.map(pg=>({pg,ws:pageWords(pg)})).map(h=>({...h,enc:mpvEncTabla(h.ws)}));
+    const primero=hojas.find(h=>h.enc.length);
+    let ultimo=primero?primero.enc[0]:null;
+    // ---- Encabezado de la primera hoja (texto o lo que leyó el OCR de la imagen).
+    const p1=hojas[0];
+    if(p1){
+      const hasta=p1.enc.length?p1.enc[0].t0:p1.pg.h*0.4;
+      const c=mpvCaratula(p1.pg,hasta);
+      if(c.nombre)o.cliente=c.nombre;
+      if(c.rfc)acct.rfc=c.rfc;
+      if(c.period)o.period=c.period;
+      acct.mpvTotales={brutas:c.brutas??null,tasas:c.tasas??null,netas:c.netas??null,devol:c.devol??null,contra:c.contra??null,credito:c.credito??null,debito:c.debito??null,point:c.point??null};
+      if(c.netas!=null){acct.tdep=c.netas;acct.tret=r2((c.devol||0)+(c.contra||0))}
+      const filtrado=(c.filtros||[]).filter(([,v])=>!/^Tod[oa]s$/i.test(v));
+      acct.name='Mercado Pago · Resumen de ventas'+(o.cliente?' · '+o.cliente:'')+(filtrado.length?' (filtrado: '+filtrado.map(([k,v])=>k+' '+v).join(', ')+')':'');
+    }
+    // ---- Cobros: tres renglones por cobro, armados por columnas.
+    for(const h of hojas){
+      const {pg,ws}=h,ocr=!!pg.ocr,tol=ocr?4:2;
+      // Confianza del OCR de cada palabra (las palabras del OCR no se parten: misma x y t que el item).
+      const conf=new Map(ocr?pg.items.map(it=>[it.x.toFixed(2)+'|'+it.t.toFixed(2),it.conf]):[]);
+      const confDe=w=>conf.get(w.x0.toFixed(2)+'|'+w.t.toFixed(2));
+      const enHdr=w=>h.enc.some(e=>w.t>=e.t0&&w.t<=e.t1);
+      const encDe=t=>{const arriba=h.enc.filter(e=>e.t1<t).pop();return arriba||ultimo||h.enc[0]||mpvEncDefault(pg.w)};
+      const libres=ws.filter(w=>!enHdr(w));
+      const e0=encDe(1e9);
+      const anclas=mpvRenglones(libres.filter(w=>w.x0<e0.b),'',tol).map(l=>({t:l.t,s:mpvDig(l.s)})).filter(l=>MPV_FECHA.test(l.s));
+      anclas.forEach((a,i)=>{
+        const e=encDe(a.t),fin=Math.min(i+1<anclas.length?anclas[i+1].t-4:1e9,a.t+18);
+        const zona=libres.filter(w=>w.t>=a.t-4&&w.t<fin);
+        const col=(x0,x1)=>zona.filter(w=>w.x0>=x0&&w.x0<x1);
+        const A=mpvRenglones(col(-1e9,e.b),'',tol).map(l=>mpvDig(l.s)),B=mpvRenglones(col(e.b,e.c),'',tol).map(l=>mpvDig(l.s));
+        const C=mpvRenglones(col(e.c,e.d),' ',tol).map(l=>l.s);
+        const fA=A.find(x=>MPV_FECHA.test(x)),hA=A.find(x=>MPV_HORA.test(x))||'';
+        const fB=B.find(x=>MPV_FECHA.test(x))||'',hB=B.find(x=>MPV_HORA.test(x))||'';
+        let id='',tipo=[];
+        for(const x of C){const m=x.replace(/\s+/g,'').match(/^[I1l|][D0O][:;.,]?(\S{6,})$/);if(m&&/^\d+$/.test(mpvDig(m[1])))id=mpvDig(m[1]);else tipo.push(x)}
+        const suc=mpvRenglones(col(e.d,e.e),' ',tol).map(l=>l.s).join(' ');
+        const cobro=mpvRenglones(col(e.e,e.f),' ',tol).map(l=>l.s).join(' ');
+        // Importes: el menos y el "$" pueden venir sueltos; se pegan a la cifra de al lado.
+        const der=col(e.f,1e9).sort((a,b)=>a.t-b.t||a.x0-b.x0),imps=[],medioW=[];
+        for(let k=0;k<der.length;k++){const w=der[k];
+          if(/^[-–—$S]{1,2}$/.test(w.s)&&der[k+1]&&Math.abs(der[k+1].t-w.t)<tol&&der[k+1].x0-w.x1<4){
+            const nx=der[k+1],a=mpvImp(w.s+nx.s);if(a){imps.push({...a,raw:w.s+nx.s,x1:nx.x1,t:nx.t,w:nx,conf:confDe(nx)});k++;continue}}
+          const a=mpvImp(w.s);if(a){imps.push({...a,raw:w.s,x1:w.x1,t:w.t,w,conf:confDe(w)});continue}
+          medioW.push(w)}
+        const medio=mpvRenglones(medioW,' ',tol).map(l=>l.s).join(' ');
+        const netoL=imps.filter(x=>x.x1>=e.amt),btL=imps.filter(x=>x.x1<e.amt).sort((x,y)=>x.t-y.t);
+        const bA=btL[0]||null,tA=btL[1]||null,nA=netoL[0]||null;
+        if(!fA)return;
+        const [d,mo,y]=fA.match(MPV_FECHA).slice(1).map(Number);
+        let bruto=bA?(bA.neg?-bA.v:bA.v):null,tasas=tA?tA.v:null,neto=nA?(nA.neg?-nA.v:nA.v):null,fix='',revisar=false;
+        // Sin neto (el OCR no lo leyó): bruto − tasas. Sin ningún importe: la fila queda para revisar.
+        if(neto==null){if(bruto!=null){neto=r2(bruto<0?bruto+(tasas||0):bruto-(tasas||0));fix='cuadre'}else fix='nocuadra'}
+        else if(ocr&&bA&&r2(Math.abs(bruto)-(tasas||0)-Math.abs(neto))!==0){fix='nocuadra';revisar=true}
+        const tipoS=tipo.join(' ').trim();
+        const desc=`${tipoS||'Cobro'}${cobro?' con '+cobro:''}${medio?' · '+medio:''}`;
+        const row={page:pg.n,fecha:fA,day:d,hora:null,horaS:hA,lib:null,libS:[fB,hB].filter(Boolean).join(' '),
+          tipomov:null,tipomovS:tipoS,ref:id,suc:null,sucS:suc,cobro:null,cobroS:cobro,medio:null,medioS:medio,
+          desc,saldo:null,saldoS:'',dtTxt:ddmmyyyy(d,mo-1,y),dt:new Date(Date.UTC(y,mo-1,d))};
+        mpvImportes(row,bruto,tasas,neto);
+        if(fix)row.ocrFix=fix;
+        if(revisar)row._mpv={bA,tA,nA};
+        acct.rows.push(row);
+        if(nA)addAmt(acct,nA.w,neto>=0?'DEPOSITO':'RETIRO',pg.n);
+      });
+      if(h.enc.length)ultimo=h.enc[h.enc.length-1];
+    }
+    // OCR: cobros donde bruto − tasas no dio el neto. Primero las proporciones tasas/bruto de los
+    // que sí cuadraron, para desempatar.
+    const buenos=acct.rows.filter(r=>!r._mpv&&!r.ocrFix&&r.bruto>0&&r.tasas>0);
+    const prop=buenos.map(r=>r.tasas/r.bruto),tasasRep=acct.rows.some(r=>r._mpv)?mpvTasasRep(buenos.map(r=>({b:r.bruto,t:r.tasas}))):[];
+    for(const r of acct.rows){if(!r._mpv)continue;const {bA,tA,nA}=r._mpv;delete r._mpv;
+      const s=mpvCuadre(bA,tA,nA,tasasRep,prop);
+      if(s){mpvImportes(r,bA.neg?-s.b:s.b,tA?s.t:r.tasas,nA.neg?-s.n:s.n);r.ocrFix='cuadre'}}
+    // Sin período en el encabezado: el mes con más cobros.
+    if(!o.period&&acct.rows.length){const n=new Map();for(const r of acct.rows){const k=r.dt.getUTCFullYear()*12+r.dt.getUTCMonth();n.set(k,(n.get(k)||0)+1)}
+      const k=[...n].sort((a,b)=>b[1]-a[1])[0][0];o.period={y:Math.floor(k/12),m:k%12,txt:'(tomado de las fechas de los cobros)'}}
+    return o;
+  }};
+// Escaneado: la tabla trae tres renglones por cobro y el de en medio (sucursal, medio de cobro y neto)
+// queda entre los otros dos; en el modo normal Tesseract los mezcla y lee basura ("Rar" por Point,
+// "$1,234:56" por $1,234.56). Se vuelve a leer cada hoja en modo "texto suelto" (PSM 11, sólo para esta
+// lectura), que toma cada palabra por separado, y el lector se corre otra vez.
+async function mpvReOcr(F,onProg){
+  const pool=await ocrPool(m=>onProg&&onProg(m));const pdf=F.pdf;
+  const todo=pdf.pages.filter(p=>p.ocr);let done=0;
+  const one=async(w,pg)=>{
+    const page=await pdf.doc.getPage(pg.n);const vp=page.getViewport({scale:OCR_SCALE});
+    const cv=document.createElement('canvas');cv.width=Math.round(vp.width);cv.height=Math.round(vp.height);
+    const ctx=cv.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,cv.width,cv.height);
+    await page.render({canvasContext:ctx,viewport:vp}).promise;
+    const r=await w.recognize(cv,{tessedit_pageseg_mode:'11'},{blocks:true,text:false});const items=[];
+    for(const b of r.data.blocks||[])for(const p of b.paragraphs)for(const l of p.lines){
+      const bl=l.baseline,dx=(bl.x1-bl.x0)||1;
+      for(const wd of l.words){const s=(wd.text||'').trim();if(!s)continue;
+        const cx=(wd.bbox.x0+wd.bbox.x1)/2,by=bl.y0+(bl.y1-bl.y0)*(cx-bl.x0)/dx;
+        const tk=ocrToken(s);if(!tk)continue;
+        items.push({x:wd.bbox.x0/OCR_SCALE,t:by/OCR_SCALE,w:(wd.bbox.x1-wd.bbox.x0)/OCR_SCALE,s:_ocrDateFix(_ocrNorm(tk)),raw:s,f:'OCR',h:Math.round((wd.bbox.y1-wd.bbox.y0)/OCR_SCALE*10)/10,conf:wd.confidence})}}
+    if(items.length)pg.items=items;cv.width=cv.height=0;done++;
+    onProg&&onProg(`Segunda lectura de ${F.name} (tabla de Mercado Pago): página ${done} de ${todo.length}`,done/todo.length);
+  };
+  const queue=[...todo];await Promise.all(pool.workers.map(async w=>{while(queue.length){await one(w,queue.shift())}}));
+}
+// El encabezado de la primera hoja (nombre, RFC/CURP, período y totales) a veces viene como imagen:
+// se lee con OCR sólo esa parte, antes de la tabla, y se agrega a las palabras de la hoja.
+async function mpvEncabezado(F,onMsg){
+  const pdf=F.pdf,pg=pdf.pages[0];
+  if(!pg||pg.ocr||pg.mpvEnc||pg.items.length<=3)return false;
+  if(/RESUMEN DE VENTAS|Ventas totales/i.test(pg.items.map(i=>i.s).join(' ')))return false;
+  const enc=mpvEncTabla(pageWords(pg))[0];
+  const hasta=Math.min(pg.h,Math.max(60,(enc?enc.t0:pg.h*0.4)-2));
+  pg.mpvEnc=true;
+  const pool=await ocrPool(onMsg);onMsg&&onMsg(`Leyendo el encabezado de ${F.name}: viene como imagen…`);
+  const page=await pdf.doc.getPage(1);const vp=page.getViewport({scale:OCR_SCALE});
+  const cv=document.createElement('canvas');cv.width=Math.round(vp.width);cv.height=Math.round(hasta*OCR_SCALE);
+  const ctx=cv.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,cv.width,cv.height);
+  await page.render({canvasContext:ctx,viewport:vp}).promise;
+  const r=await pool.workers[0].recognize(cv,{},{blocks:true,text:false});const items=[];
+  for(const b of r.data.blocks||[])for(const p of b.paragraphs)for(const l of p.lines){
+    const bl=l.baseline,dx=(bl.x1-bl.x0)||1;
+    for(const wd of l.words){const s=(wd.text||'').trim();if(!s)continue;
+      const cx=(wd.bbox.x0+wd.bbox.x1)/2,by=bl.y0+(bl.y1-bl.y0)*(cx-bl.x0)/dx;
+      const tk=ocrToken(s);if(!tk)continue;
+      items.push({x:wd.bbox.x0/OCR_SCALE,t:by/OCR_SCALE,w:(wd.bbox.x1-wd.bbox.x0)/OCR_SCALE,s:_ocrDateFix(_ocrNorm(tk)),raw:s,f:'OCR',h:Math.round((wd.bbox.y1-wd.bbox.y0)/OCR_SCALE*10)/10,conf:wd.confidence})}}
+  cv.width=cv.height=0;
+  pg.items=pg.items.concat(items);
+  return items.length>0;
+}
+
+const BANKS=[AMEX,MP_VENTAS,INBURSA,CLIP_REPORTE,CLIP,BILLPOCKET,HEYBANCO,BANREGIO,SANTANDER,MIFEL,MULTIVA,BANBAJIO,BBVA,AFIRME,BANAMEX_CORP,BANAMEX,BANORTE,SCOTIABANK,HSBC,MPSALDOS];
 function bankCfg(P){
   const cols=P.cols.map(([k,orig,type])=>({key:k,orig,name:orig,extract:P.extract.includes(k),type}));
   // columnas auxiliares para análisis (análisis, no vienen en el estado)
@@ -2628,7 +2899,7 @@ function bankRows(f,c){
       else if(k==='cuenta'){vals.push(a.num);num.push(null)}
       else if(k==='mes'){vals.push(mesLab);num.push(null)}
       else if(k==='tipo'){vals.push(tipo);num.push(null)}
-      else if(k==='origen'){let o=f.ocr?(r.ocrFix==='derivado'?'OCR · importe deducido del saldo: revisar a ojo':r.ocrFix==='corregido'?'OCR · importe ajustado con el saldo':'OCR'):'Texto del PDF';if(f.ocr&&r.ocrFecha)o+=' · año de la fecha tomado del período';vals.push(o);num.push(null)}
+      else if(k==='origen'){let o=f.ocr?(r.ocrFix==='derivado'?'OCR · importe deducido del saldo: revisar a ojo':r.ocrFix==='corregido'?'OCR · importe ajustado con el saldo':r.ocrFix==='cuadre'?'OCR · importe ajustado: bruto − tasas = neto':r.ocrFix==='nocuadra'?'OCR · bruto − tasas no da el neto: revisar a ojo':'OCR'):'Texto del PDF';if(f.ocr&&r.ocrFecha)o+=' · año de la fecha tomado del período';vals.push(o);num.push(null)}
       else {vals.push(r[k+'S']||'');num.push(r[k])}});
     rows.push({page:r.page,vals,raw:vals.slice(),num,dt:r.dt||null,acct:a.num,mes:mesLab,tipo});
   }
@@ -3101,8 +3372,11 @@ async function runOcr(names){
   busy=true;$('bar').hidden=false;$('pick').disabled=true;document.querySelectorAll('[data-ocr]').forEach(b=>b.disabled=true);
   try{
     for(let k=0;k<list.length;k++){const F=list[k];
-      await ocrFile(F,(m,fr)=>{$('prog').textContent=m+(list.length>1?` (archivo ${k+1} de ${list.length})`:'');if(fr!=null)$('barFill').style.width=((k+fr)/list.length*100)+'%'});
+      const avance=(m,fr)=>{$('prog').textContent=m+(list.length>1?` (archivo ${k+1} de ${list.length})`:'');if(fr!=null)$('barFill').style.width=((k+fr)/list.length*100)+'%'};
+      await ocrFile(F,avance);
       classify(F);if(F.error&&F.needsOcr===false&&!F.kind)F.error='Se reconoció el texto, pero '+F.error.charAt(0).toLowerCase()+F.error.slice(1);
+      // Mercado Pago (resumen de ventas) escaneado: segunda lectura de la tabla en modo texto suelto.
+      if(F.kind==='bank'&&F.bank==='mp-ventas'){try{await mpvReOcr(F,avance);classify(F)}catch(e){}}
     }
     regroup();
     GROUPS.forEach(g=>{if(g.kind==='bank'&&g.files.some(f=>f.ocr)){const c=g.cfg.cols.find(x=>x.key==='origen');if(c&&!c.extract){c.extract=true;renderCfgs();runAll()}}});
@@ -3120,6 +3394,8 @@ async function handle(list){
       const pdf=await readPdf(file,(p,n)=>{$('prog').textContent=`Leyendo ${file.name} · página ${p} de ${n} (archivo ${k+1} de ${list.length})`;$('barFill').style.width=((k+p/n)/list.length*100)+'%'});
       const F={name:file.name,size:file.size,pdf,year:fileYear(pdf)};
       classify(F);
+      // Mercado Pago (resumen de ventas): si el encabezado de la primera hoja es imagen, se lee con OCR.
+      if(F.kind==='bank'&&F.bank==='mp-ventas'){try{if(await mpvEncabezado(F,m=>{$('prog').textContent=m}))classify(F)}catch(e){}}
       FILES.push(F);
     }catch(err){FILES.push({name:file.name,size:file.size,error:'No se pudo abrir el PDF: '+(err.message||err)})}
   }
