@@ -160,7 +160,7 @@ details>summary{cursor:pointer;font-weight:600;font-size:.88rem;color:var(--acce
 
 <div class="page">
   <header>
-    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 16/12/2026, 11:42</div>
+    <div class="hdr-crumb">FINSUS · ANTICIPA · MESA DE CONTROL · VERSIÓN DEL 17/12/2026, 13:00</div>
     <div style="display:flex;align-items:flex-start;gap:12px;justify-content:space-between;flex-wrap:wrap;margin-top:6px">
       <h1 style="flex:1 1 auto">Extractor de Estados de Cuenta</h1>
       <button type="button" id="collapseAllBtn" title="Minimizar o expandir todos los pasos" aria-label="Minimizar o expandir todos los pasos">⇅ Minimizar todo</button>
@@ -462,6 +462,102 @@ function splitWide(items){
     } else out.push(it);
   }
   return out;
+}
+
+/* ====================== PDF vuelto a guardar en Mac (Quartz) ====================== */
+// Al volver a guardar en una Mac un PDF impreso desde el navegador, Quartz dibuja cada letra por
+// separado: pdf.js da un item por letra y ningún lector reconoce las palabras. Además, en algunas
+// versiones de macOS las fuentes quedan con los nombres de las letras recorridos un lugar: cada
+// letra lleva el nombre de la anterior (por eso el texto sale revuelto) y la primera letra que usa
+// cada fuente queda con el código 0, que no se dibuja (en pantalla falta, por ejemplo, la T de
+// "VENTA" o la P de "PAGINA"). Sólo cuando ningún lector reconoce un archivo dibujado letra por
+// letra, el texto se rehace con la lista de operaciones de pdf.js:
+//  1) cada letra con su fuente, su código y su posición;
+//  2) fuente recorrida = la primera letra que dibuja trae el código 0. Ahí la letra real de cada
+//     código es la que pdf.js da para el código que esa fuente usó por primera vez justo después;
+//     la última letra nueva de cada fuente no se puede saber y queda como "?". El descifrado sólo
+//     se usa si deja el texto claramente más legible que como viene;
+//  3) las letras se juntan en palabras y frases con las mismas distancias que usa pdf.js.
+// Si con el texto rehecho tampoco se reconoce el archivo, se deja como estaba.
+const MAC_COMUNES=new Set('de la el en y del los las por con para al su se que cuenta saldo fecha total cargos abonos depositos retiros periodo pagina cliente estado movimientos referencia descripcion concepto importe comisiones iva pago venta ventas mexico moneda nacional sucursal numero operacion liquidacion inicial final'.split(' '));
+const macLegibles=t=>(t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').match(/[a-z]+/g)||[]).filter(w=>MAC_COMUNES.has(w)).length;
+function macPorLetra(pdf){let n=0,uno=0;for(const p of pdf.pages)for(const i of p.items){const s=i.s.trim();if(!s)continue;n++;if(s.length===1)uno++}return n>=50&&uno>=n*0.6}
+const macMul=(a,b)=>[a[0]*b[0]+a[1]*b[2],a[0]*b[1]+a[1]*b[3],a[2]*b[0]+a[3]*b[2],a[2]*b[1]+a[3]*b[3],a[4]*b[0]+a[5]*b[2]+b[4],a[4]*b[1]+a[5]*b[3]+b[5]];
+// Letras de una página a partir de la lista de operaciones: matriz de la página (cm, formas
+// incrustadas, q/Q), matriz de texto (Tm, Td, TD, T*) y avance de cada letra (ancho, Tc, Tw, Tz, TJ).
+function macGlifos(ol,O,fmDe){
+  const I=[1,0,0,1,0,0],out=[],pila=[],fms=new Map();
+  let ctm=I,tm=I,tlm=I,ts={f:null,size:0,tc:0,tw:0,th:1,tl:0,rise:0};
+  for(let i=0;i<ol.fnArray.length;i++){const fn=ol.fnArray[i],a=ol.argsArray[i]||[];
+    if(fn===O.save||fn===O.paintFormXObjectBegin){pila.push([ctm,{...ts}]);if(fn===O.paintFormXObjectBegin&&Array.isArray(a[0])&&a[0].length===6)ctm=macMul(a[0],ctm)}
+    else if(fn===O.restore||fn===O.paintFormXObjectEnd){const s=pila.pop();if(s){ctm=s[0];ts=s[1]}}
+    else if(fn===O.transform)ctm=macMul(a,ctm);
+    else if(fn===O.beginText)tm=tlm=I;
+    else if(fn===O.setTextMatrix)tm=tlm=a.slice(0,6);
+    else if(fn===O.moveText){tlm=macMul([1,0,0,1,a[0],a[1]],tlm);tm=tlm}
+    else if(fn===O.setLeadingMoveText){ts.tl=-a[1];tlm=macMul([1,0,0,1,a[0],a[1]],tlm);tm=tlm}
+    else if(fn===O.nextLine){tlm=macMul([1,0,0,1,0,-ts.tl],tlm);tm=tlm}
+    else if(fn===O.setLeading)ts.tl=a[0];
+    else if(fn===O.setFont){ts.f=a[0];ts.size=a[1]}
+    else if(fn===O.setCharSpacing)ts.tc=a[0];
+    else if(fn===O.setWordSpacing)ts.tw=a[0];
+    else if(fn===O.setHScale)ts.th=a[0]/100;
+    else if(fn===O.setTextRise)ts.rise=a[0];
+    else if(fn===O.showText||fn===O.showSpacedText){
+      if(!fms.has(ts.f))fms.set(ts.f,fmDe(ts.f));const fx=((fms.get(ts.f)||[])[0])||0.001;
+      for(const g of (a[0]||[])){
+        if(typeof g==='number'){tm=macMul([1,0,0,1,-g/1000*ts.size*ts.th,0],tm);continue}
+        if(!g)continue;
+        const m=macMul(tm,ctm),trm=macMul([ts.size*ts.th,0,0,ts.size,0,ts.rise],m);
+        const adv=((g.width||0)*fx*ts.size+ts.tc+(g.isSpace?ts.tw:0))*ts.th;
+        out.push({f:ts.f,c:g.originalCharCode,u:g.unicode,x:trm[4],y:trm[5],h:Math.hypot(trm[2],trm[3]),w:adv*Math.hypot(m[0],m[1])});
+        tm=macMul([1,0,0,1,adv,0],tm)}
+    }
+  }
+  return out;
+}
+// Junta las letras en items como pdf.js: mismo renglón; hueco menor a 0.102 del tamaño de letra =
+// misma palabra; hasta 0.6 = espacio dentro del mismo item; más = item nuevo.
+function macItems(gl,mapa,ph){
+  const L=[];
+  for(const g of gl){const m=mapa.get(g.f);let s=m?(m.has(g.c)?m.get(g.c):'?'):g.u;
+    s=String(s||'').replace(/[\uf020-\uf0ff]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xF000));
+    if(!s||!(g.h>0))continue;L.push({...g,s})}
+  L.sort((a,b)=>b.y-a.y);
+  const filas=[];for(const g of L){const f=filas[filas.length-1];if(f&&Math.abs(f.y-g.y)<0.3*Math.max(f.h,g.h))f.g.push(g);else filas.push({y:g.y,h:g.h,g:[g]})}
+  const items=[];
+  for(const f of filas){f.g.sort((a,b)=>a.x-b.x);let cur=null;
+    const cierra=()=>{if(cur){const s=cur.s.replace(/\s+$/,'').normalize('NFKC');if(s.trim())items.push({x:cur.x,t:ph-cur.y,w:cur.x1-cur.x,s,f:cur.f,h:Math.round(cur.h*100)/100})}cur=null};
+    for(const g of f.g){const esp=!g.s.trim();
+      if(cur){const sz=Math.max(cur.h,g.h),gap=g.x-cur.x1;
+        if(gap<-0.2*sz||gap>0.6*sz||Math.abs(g.h-cur.h)>0.25*sz)cierra();
+        else if(!esp&&gap>0.102*sz&&!cur.s.endsWith(' '))cur.s+=' '}
+      if(esp){if(cur&&!cur.s.endsWith(' '))cur.s+=' ';continue}
+      if(!cur)cur={x:g.x,y:g.y,x1:g.x,h:g.h,f:g.f,s:''};
+      cur.s+=g.s;cur.x1=Math.max(cur.x1,g.x+g.w)}
+    cierra()}
+  return items;
+}
+async function macTexto(F,onMsg){
+  const pdf=F.pdf,doc=pdf.doc,O=pdfjsLib.OPS,porPag=[];
+  for(const pg of pdf.pages){
+    onMsg&&onMsg(`Rehaciendo el texto de ${F.name} (PDF guardado en Mac) · página ${pg.n} de ${pdf.pages.length}`);
+    const page=await doc.getPage(pg.n),ol=await page.getOperatorList();
+    porPag.push(macGlifos(ol,O,n=>{try{return page.commonObjs.has(n)?page.commonObjs.get(n).fontMatrix:null}catch(e){return null}}));
+  }
+  // Fuentes recorridas: códigos en el orden en que cada fuente los usa por primera vez.
+  const orden=new Map(),uni=new Map();
+  for(const gl of porPag)for(const g of gl){let o=orden.get(g.f);if(!o){orden.set(g.f,o=[]);uni.set(g.f,new Map())}const u=uni.get(g.f);if(!u.has(g.c)){u.set(g.c,g.u);o.push(g.c)}}
+  const real=new Map();
+  for(const [f,o] of orden){if(o[0]!==0||o.some(c=>c>255))continue;const u=uni.get(f),m=new Map();o.forEach((c,k)=>m.set(c,k+1<o.length?(u.get(o[k+1])||'?'):'?'));real.set(f,m)}
+  const armar=mapa=>porPag.map((gl,k)=>macItems(gl,mapa,pdf.pages[k].h));
+  const leg=its=>macLegibles(its.map(p=>p.map(i=>i.s).join(' ')).join(' '));
+  let nuevos=armar(new Map()),fuentes=0;
+  if(real.size){const d=armar(real),ld=leg(d);if(ld>=5&&ld>=3*leg(nuevos)){nuevos=d;fuentes=real.size}}
+  const antes=pdf.pages.map(p=>p.items);
+  try{pdf.pages.forEach((p,k)=>p.items=nuevos[k]);classify(F)}catch(e){F.kind=null}
+  if(F.kind){F.year=fileYear(pdf);F.mac={fuentes};return true}
+  pdf.pages.forEach((p,k)=>p.items=antes[k]);classify(F);return false;
 }
 
 /* ====================== Formato Mercado Pago (lector dedicado) ====================== */
@@ -3394,6 +3490,9 @@ async function handle(list){
       const pdf=await readPdf(file,(p,n)=>{$('prog').textContent=`Leyendo ${file.name} · página ${p} de ${n} (archivo ${k+1} de ${list.length})`;$('barFill').style.width=((k+p/n)/list.length*100)+'%'});
       const F={name:file.name,size:file.size,pdf,year:fileYear(pdf)};
       classify(F);
+      // PDF vuelto a guardar en Mac, dibujado letra por letra (y a veces con las letras recorridas):
+      // si ningún lector lo reconoce, se rehace el texto (ver macTexto).
+      if(!F.kind&&!F.needsOcr&&macPorLetra(pdf)){try{await macTexto(F,m=>{$('prog').textContent=m})}catch(e){}}
       // Mercado Pago (resumen de ventas): si el encabezado de la primera hoja es imagen, se lee con OCR.
       if(F.kind==='bank'&&F.bank==='mp-ventas'){try{if(await mpvEncabezado(F,m=>{$('prog').textContent=m}))classify(F)}catch(e){}}
       FILES.push(F);
